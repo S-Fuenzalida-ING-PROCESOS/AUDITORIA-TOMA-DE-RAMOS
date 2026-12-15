@@ -1,62 +1,118 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v3 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v13 (script único)
  *
- * UNA SOLA ACCIÓN:  Menú "Auditoría" ▸ "Ejecutar auditoría completa"
+ * MENÚ "Auditoría":
+ *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
+ *      reportes que falten (no modifica las existentes)
+ *   2. Ejecutar auditoría completa
  *
- * REPORTES DE ENTRADA (formato original de Banner, sin modificar):
- *   Importa cada archivo como hoja nueva (Archivo ▸ Importar ▸ Insertar
- *   hojas nuevas). El script reconoce cada reporte por su título, ignora las
- *   filas de título y, si hay varias hojas del mismo reporte, usa la más
- *   reciente según "Información obtenida al ...".
- *     - UG307 Ramos Inscritos por Periodo ... período a revisar (diario)
- *     - UG307 del verano anterior (año-1 + 65) ... SOLO si el período
- *       revisado termina en 10 (primer semestre)
- *     - RA311 Cumplimiento de Malla Pregrado
- *     - RA307 CAPP Adicional (opcional)
- *     - UG201 Listado de NRC por Periodo (del mismo período revisado)
- *     - UG101 Listado Alumnos Vigentes (opcional; fuente de CARRERA)
- *   Tablas internas: CATALOGO PE2027, CATALOGO PE2026, CATALOGO OLD,
- *   CATALOGO OLDER, ELECTIVOS.
+ * HOJAS DE REPORTES (nombres estándar; reemplaza su contenido cada vez,
+ * con Archivo ▸ Importar ▸ "Reemplazar hoja actual" o pegando encima):
+ *   UG307 INSCRITOS ..... UG307 Ramos Inscritos del período a revisar (diario)
+ *   UG307 VERANO ........ UG307 del verano anterior (solo si el período termina en 10)
+ *   RA311 CUMPLIMIENTO .. RA311 Cumplimiento de Malla Pregrado
+ *   RA307 CAPP .......... RA307 CAPP Adicional (opcional)
+ *   UG201 NRC ........... UG201 Listado de NRC del período revisado
+ *   UG101 VIGENTES ...... UG101 Alumnos Vigentes (opcional; CARRERA y MENCION)
+ *   Si una hoja estándar no existe se aceptan los nombres antiguos
+ *   (RAMOS INSCRITOS, RAMOS INSCRITOS VERANO, CUMPLIMIENTO MALLA,
+ *   CAPP ADICIONAL, NRC POR PERIODO, VIGENTES).
  *
- * Planes de estudio (CONFIG_PLANES):
- *   - Catálogo >= 202710 ........ PE 2027 (hoja CATALOGO PE2027)
- *   - Catálogo 202610 - 202709 .. PE 2026 (hoja CATALOGO PE2026)
- *   - Catálogos anteriores ...... reglas por carrera (hoja CATALOGO OLD)
- *   Si una hoja de catálogo no existe, la auditoría no se detiene: los
- *   alumnos de ese plan se informan en ALERTAS y CODIGOS_NO_PRESENTES_EN_PLAN.
+ * TABLAS INTERNAS:
+ *   Catálogos (los de CONFIG_PLANES), ELECTIVOS, LISTA_FLEXIBLE,
+ *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
+ *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
+ *   homologación por carrera).
  *
- * Período a revisar: CONFIG_GENERAL ▸ PERIODO_REVISION (vacío = el período
- * más reciente no-verano presente en los UG307).
+ * Novedades v13:
+ *   - OCUPACION TRAS CORREGIR CODIGOS Y REQUISITOS = ocupación del curso
+ *     completo (LC si tiene varios NRC; si no, el NRC).
  *
- * Qué hace en una ejecución:
- *   1. Crea (si faltan) las hojas de configuración con valores por defecto.
- *   2. Determina el plan de estudios de cada alumno según CONFIG_PLANES.
- *   3. Valida cada inscripción: código correcto para su plan, pertenencia a
- *      su major, requisitos (RA311 + RA307 + equivalencias), SCT aprobados
- *      (cada curso cursado cuenta una vez) y electivos.
- *   4. Omite los cursos de EXCLUSIONES y clasifica los códigos restantes.
- *   5. Seguimiento diario (HISTORIAL_CASOS, CAMBIOS_DEL_DIA) conservando las
- *      columnas manuales de ALUMNOS_SIN_REQUISITOS.
- *   6. Escribe RESUMEN (incluye período, verano y reportes usados),
- *      NRC CORRECTOS, CONTROL_SCT y VALIDADOS_CAPP_ADICIONAL.
+ * Novedades v12:
+ *   - Cursos completos críticos: se informan a la vez secciones paralelas y
+ *     alternativas, con cupos por separado y total.
+ *
+ * Novedades v11:
+ *   - CUPOS CRITICOS POR NRC: columna CUPOS ALTERNATIVOS DISPONIBLES (total de
+ *     cupos libres en las secciones paralelas/alternativas informadas) y
+ *     DETALLE ALTERNATIVA solo con el desglose de cupos por sección.
+ *
+ * Novedades v10:
+ *   - ALUMNOS_SIN_REQUISITOS vuelve a mostrar CODIGO INSCRITO (antes de TITULO INSCRITO).
+ *
+ * Novedades v9:
+ *   - Cursos completos críticos: SECCIÓN PARALELA = otra sección del mismo
+ *     curso con exactamente el mismo horario (UG201: tipo + día + hora);
+ *     SECCIÓN ALTERNATIVA = mismo curso con otro horario o curso equivalente.
+ *
+ * Novedades v8:
+ *   - Inscritos por NRC: manda el UG307 (el UG201 solo aporta los cupos).
+ *   - Salidas simplificadas: ALUMNOS_SIN_REQUISITOS y CUPOS CRITICOS POR NRC
+ *     muestran solo las columnas acordadas.
+ *
+ * Novedades v7:
+ *   - CUPOS CRITICOS POR NRC: cuando el curso completo está crítico (la LC
+ *     completa o el NRC sin LC) se informa si hay sección paralela con cupos,
+ *     o si no, una sección alternativa (curso equivalente) con cupos.
+ *
+ * Novedades v6:
+ *   - Hoja CUPOS CRITICOS POR NRC: NRC con ocupación >= UMBRAL_CUPOS_CRITICOS
+ *     (90% por defecto) según UG201, diagnóstico a nivel de lista cruzada y
+ *     efecto de corregir a los alumnos inscritos en un código incorrecto.
+ *
+ * Novedades v5:
+ *   - HOMOLOGACIONES NO EQUIVALENTES: pares homologables que NO son
+ *     equivalentes académicamente; no se usan para el código esperado ni
+ *     para acreditar requisitos.
+ *   - Las homologaciones restantes sí acreditan requisitos.
+ *   - LISTA_FLEXIBLE: la flexibilidad se evalúa con las columnas
+ *     REQUISITOS PE20xx del propio documento de flexibilidad.
+ *   - Menú "Crear hojas necesarias".
+ *
+ * Novedades v4:
+ *   - Nombres estándar para las hojas de reportes.
+ *   - CONFIG_PLANES acepta varias carreras en una celda ("INGI, INGO").
+ *   - Homologaciones: si un alumno se inscribe en un código de otro plan,
+ *     el código esperado se busca primero en las homologaciones.
+ *   - Menciones (MENCIONES + UG101): cursos de mención y electivos se
+ *     validan contra la mención del alumno.
+ *   - Requisitos de electivos (columna REQUISITO de ELECTIVOS).
+ *   - LISTA_FLEXIBLE con REQUISITO MINIMO; casos aceptados por
+ *     flexibilidad quedan visibles como CUMPLE_POR_FLEXIBILIDAD.
+ *   - Requisitos que se están cursando en verano: REQUISITO_EN_VERANO.
+ *   - Fechas de CONFIG_GENERAL se escriben en el mensaje como texto
+ *     ("jueves 04 de marzo") aunque la celda tenga formato de fecha.
  ****************************************************/
 
 /* =========================
    NOMBRES DE HOJAS
 ========================= */
 const SH = {
+  // Reportes (nombres estándar)
+  R_INSCRITOS: 'UG307 INSCRITOS',
+  R_VERANO: 'UG307 VERANO',
+  R_CUMPLIMIENTO: 'RA311 CUMPLIMIENTO',
+  R_CAPP: 'RA307 CAPP',
+  R_NRC: 'UG201 NRC',
+  R_VIGENTES: 'UG101 VIGENTES',
+
+  // Nombres antiguos (respaldo)
   CUMPLIMIENTO: 'CUMPLIMIENTO MALLA',
   CAPP_ADICIONAL: 'CAPP ADICIONAL',
   RAMOS: 'RAMOS INSCRITOS',
   VERANO: 'RAMOS INSCRITOS VERANO',
-  ELECTIVOS: 'ELECTIVOS',
   NRC: 'NRC POR PERIODO',
+  VIGENTES_OLD: 'VIGENTES',
+
+  ELECTIVOS: 'ELECTIVOS',
 
   CFG_PLANES: 'CONFIG_PLANES',
   CFG_GENERAL: 'CONFIG_GENERAL',
   CFG_EXCL: 'EXCLUSIONES',
   CFG_EQUIV: 'EQUIVALENCIAS',
   CFG_FLEX: 'LISTA_FLEXIBLE',
+  CFG_MENC: 'MENCIONES',
+  CFG_NOEQ: 'HOMOLOGACIONES NO EQUIVALENTES',
 
   OUT_MAIN: 'ALUMNOS_SIN_REQUISITOS',
   OUT_NOPLAN: 'CODIGOS_NO_PRESENTES_EN_PLAN',
@@ -65,6 +121,7 @@ const SH = {
   OUT_RESUMEN: 'RESUMEN',
   OUT_CAPP: 'VALIDADOS_CAPP_ADICIONAL',
   OUT_SCT: 'CONTROL_SCT',
+  OUT_CUPOS: 'CUPOS CRITICOS POR NRC',
 
   HISTORIAL: 'HISTORIAL_CASOS',
   SNAP_ACTUAL: 'SNAPSHOT_INSCRITOS',
@@ -81,6 +138,8 @@ const CARRERA_TO_MAJOR = {
 };
 const MAJOR_COLUMNS = ['ICC', 'ICI', 'IOC', 'ICA', 'ICE', 'ICQ'];
 
+const CODE_RE_G = /\b([A-Z]{3})\s?(\d{4})\b/g;
+
 /* =========================
    CONFIGURACIÓN POR DEFECTO
    (solo se usa para crear las hojas si no existen;
@@ -90,24 +149,31 @@ const DEFAULT_CFG = {};
 
 DEFAULT_CFG[SH.CFG_PLANES] = [
   ['CARRERA', 'CATALOGO_DESDE', 'CATALOGO_HASTA', 'PLAN_ID', 'FAMILIA', 'ETIQUETA_MENSAJE', 'HOJA_CATALOGO', 'PERMITE_CT', 'COMENTARIO'],
-  ['*',    202710, 999999, 'PE2027',      'PE2027', 'PE 2027',                   'CATALOGO PE2027', 'NO', 'Regla global: todo catálogo >= 202710'],
-  ['*',    202610, 202709, 'PE2026',      'PE2026', 'PE 2026',                   'CATALOGO PE2026', 'NO', 'Regla global: catálogo 202610 a 202709'],
-  ['INGC', 202210, 202420, 'PE2022_ICC',  'OLD',    'PE 2022',                   'CATALOGO OLD',    'SI', ''],
-  ['INGC', 202510, 202520, 'PE2025_ICC',  'OLD',    'PE 2025/2026',              'CATALOGO OLD',    'SI', ''],
-  ['INGA', 202210, 202520, 'PE2022_ICA',  'OLD',    'PE 2022',                   'CATALOGO OLD',    'SI', ''],
-  ['INGO', 202210, 202520, 'PE2022_IOC',  'OLD',    'PE 2022',                   'CATALOGO OLD',    'SI', ''],
-  ['INGI', 202310, 202520, 'PE2023_ICI',  'OLD',    'PE 2023',                   'CATALOGO OLD',    'SI', ''],
-  ['INGE', 202010, 202520, 'PE2020_ICE',  'OLD',    'PE 2020',                   'CATALOGO OLD',    'SI', ''],
-  ['ING',  0,      202520, 'PC_ANTERIOR', 'OLD',    'Plan Común (plan anterior)', 'CATALOGO OLD',   'SI', 'Plan común con catálogo anterior a 202610: CONFIRMAR']
+  ['INGI, INGO, INGA', 202710, 999999, 'PE2027',      'PE2027', 'PE 2027',                   'CATALOGO PE2027', 'NO', ''],
+  ['INGQ, INGE, INGC', 202610, 999999, 'PE2026',      'PE2026', 'PE 2026',                   'CATALOGO PE2026', 'NO', ''],
+  ['INGI, INGO, INGA', 202610, 202709, 'PE2026',      'PE2026', 'PE 2026',                   'CATALOGO PE2026', 'NO', ''],
+  ['INGC',             202210, 202420, 'PE2022_ICC',  'OLD',    'PE 2022',                   'CATALOGO OLD',    'SI', ''],
+  ['INGC',             202510, 202520, 'PE2025_ICC',  'OLD',    'PE 2025/2026',              'CATALOGO OLD',    'SI', ''],
+  ['INGA',             202210, 202520, 'PE2022_ICA',  'OLD',    'PE 2022',                   'CATALOGO OLD',    'SI', ''],
+  ['INGO',             202210, 202520, 'PE2022_IOC',  'OLD',    'PE 2022',                   'CATALOGO OLD',    'SI', ''],
+  ['INGI',             202310, 202520, 'PE2023_ICI',  'OLD',    'PE 2023',                   'CATALOGO OLD',    'SI', ''],
+  ['INGE',             202010, 202520, 'PE2020_ICE',  'OLD',    'PE 2020',                   'CATALOGO OLD',    'SI', ''],
+  ['ING',              202610, 999999, 'PC_ACTUAL',   'PE2027', 'Plan Común (plan nuevo)',   'CATALOGO PE2027', 'NO', ''],
+  ['ING',              0,      202520, 'PC_ANTERIOR', 'OLD',    'Plan Común (plan anterior)', 'CATALOGO OLD',   'SI', '']
 ];
 
 DEFAULT_CFG[SH.CFG_GENERAL] = [
   ['PARAMETRO', 'VALOR', 'DESCRIPCION'],
-  ['PERIODO_REVISION', '', 'Período de toma de ramos a revisar (ej. 202710). Vacío = se toma del reporte UG307. Si termina en 10 se exige el UG307 del verano anterior (año-1 + 65).'],
-  ['CATEGORIA_SOLICITUDES', 'Toma de Ramos 2026-20', 'Categoría de Banner (Comunicación Alumno Facultad) citada en el mensaje al estudiante'],
-  ['FECHA_LIMITE_SOLICITUDES', 'jueves 06 de agosto', 'Plazo para solicitudes por canal alternativo, tal como aparece en el mensaje'],
+  ['PERIODO_REVISION', '', 'Período de toma de ramos a revisar (ej. 202710). Vacío = el más reciente de UG307 INSCRITOS. Si termina en 10 se exige el verano anterior (año-1 + 65).'],
+  ['CATEGORIA_SOLICITUDES', 'Toma de Ramos', 'Categoría de Banner (Comunicación Alumno Facultad) citada en el mensaje al estudiante'],
+  ['FECHA_LIMITE_SOLICITUDES', '', 'Plazo para solicitudes por canal alternativo. Puede ser texto ("jueves 04 de marzo") o una fecha.'],
   ['HOJAS_SOLO_EQUIVALENCIA', 'CATALOGO OLDER', 'Catálogos usados solo para reconocer equivalencias por título (separados por coma)'],
-  ['PREFIJOS_INGENIERIA', 'ING,ICI,ICC,ICE,IOC,ICA,ICQ', 'Prefijos de cursos propios de la Facultad (para clasificar códigos no presentes)']
+  ['PREFIJOS_INGENIERIA', 'ING,ICI,ICC,ICE,IOC,ICA,ICQ', 'Prefijos de cursos propios de la Facultad (para clasificar códigos no presentes)'],
+  ['PREFIJO_HOMOLOGACION', 'HOMOLOGACION', 'Las hojas cuyo nombre empieza con este texto se leen como tablas de homologación'],
+  ['HOMOLOGACIONES_EN_REQUISITOS', 'SI', 'SI = un curso homologado (excepto los de HOMOLOGACIONES NO EQUIVALENTES) también acredita requisitos'],
+  ['REPORTAR_FLEXIBLES', 'SI', 'SI = los casos aceptados por LISTA_FLEXIBLE se informan como CUMPLE_POR_FLEXIBILIDAD (sin mensaje al estudiante)'],
+  ['VALIDAR_MENCION', 'SI', 'SI = cursos de mención y electivos se validan contra la mención del alumno (UG101 + MENCIONES)'],
+  ['UMBRAL_CUPOS_CRITICOS', '90%', 'Un NRC o una lista cruzada es crítico si inscritos / cupos >= este valor (hoja CUPOS CRITICOS POR NRC)']
 ];
 
 DEFAULT_CFG[SH.CFG_EXCL] = [
@@ -142,48 +208,68 @@ DEFAULT_CFG[SH.CFG_EQUIV] = [
 ];
 
 DEFAULT_CFG[SH.CFG_FLEX] = [
-  ['TITULO'],
-  ['INTRODUCCIÓN A LA MECÁNICA'],
-  ['TERMODINÁMICA'],
-  ['ANÁLISIS DE CIRCUITOS'],
-  ['CONTROL AUTOMÁTICO'],
-  ['ELECTRÓNICA DE POTENCIA'],
-  ['INTRODUCCIÓN A LAS COMUNICACIONES'],
-  ['SEÑALES Y SISTEMAS'],
-  ['SISTEMAS DIGITALES'],
-  ['SISTEMAS ELECTRÓNICOS'],
-  ['BALANCES DE MATERIA Y ENERGÍA'],
-  ['EVALUACIÓN DE PROYECTOS DE INGENIERÍA AMBIENTAL'],
-  ['FORMULACIÓN Y EVALUACIÓN DE PROYECTOS'],
-  ['GESTIÓN AMBIENTAL Y PRODUCCIÓN LIMPIA'],
-  ['GESTIÓN Y ADMINISTRACIÓN AMBIENTAL'],
-  ['LEGISLACIÓN Y EVALUACIÓN DE IMPACTO AMBIENTAL'],
-  ['LEGISLACIÓN LABORAL, SEGURIDAD E IMPACTO AMBIENTAL'],
-  ['MÁQUINAS DE TRANSFORMACIÓN FÍSICA Y QUÍMICA'],
-  ['MÁQUINAS DE TRANSFORMACIÓN']
+  ['TITULO', 'CARRERA', 'REQUISITOS PE2026', 'REQUISITOS PE2027', 'REQUISITO MINIMO PARA AUTORIZACION', 'SEMESTRE PE2026', 'SEMESTRE PE2027']
 ];
+
+DEFAULT_CFG[SH.CFG_NOEQ] = [
+  ['CODIGOS A', 'CODIGOS B', 'DESCRIPCION'],
+  ['ING1100/ING1101', 'ING1107/ING1108', 'Álgebra e Introducción al Cálculo ≠ Introducción al Cálculo / Introducción al Álgebra y Geometría'],
+  ['ING2201', 'ING2206', 'Probabilidades y Estadística ≠ Estadística Aplicada'],
+  ['ING1204', 'ING2106', 'Biología de los Microorganismos ≠ Teoría de Probabilidades']
+];
+
+/* Plantillas de hojas de datos que se crean vacías con "Crear hojas necesarias" */
+const TEMPLATE_HEADERS = {
+  ELECTIVOS: ['TIPO', 'ESPECIALIDAD', 'PE', 'CUPOS TOTALES', 'CUPOS DISPONIBLES PERIODO DE AJUSTE', 'NRC', 'CODIGO', 'TITULO', 'REQUISITO', 'MENCION', 'PLAN SEGUN DOCUMENTO (referencia)'],
+  CATALOGO: ['CODIGO', 'MATERIA', 'CURSO', 'TITULO', 'Plan Común', 'ICI', 'IOC', 'ICE', 'ICC', 'ICA', 'ICQ', 'Requisitos'],
+  HOMOLOGACION: ['PE 2027', '', 'PE 2026', '', 'PE 2022', '', 'PE 2016', '']
+};
+
+DEFAULT_CFG[SH.CFG_MENC] = [
+  ['CARRERA', 'MENCION', 'IDENTIFICADOR', 'NOMBRES EN UG101 (separados por ;)'],
+  ['INGI', 'GOP',  'g', 'Gestion de Operaciones; Gestión de Operaciones'],
+  ['INGI', 'FIN',  'f', 'Ingeniería Financiera; Finanzas'],
+  ['INGI', 'ADAT', 'a', 'Analítica de Datos'],
+  ['INGO', 'DPI',  'i', 'Des. Proyec de Infraestructura; Desarrollo de Proyectos de Infraestructura'],
+  ['INGO', 'ESTR', 'e', 'Estructuras']
+];
+
+/* =========================
+   TIPOS DE CASO
+========================= */
+const ISSUE_ORDER = {
+  REQUISITOS_FALTANTES: 1,
+  CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS: 2,
+  CODIGO_PLAN_INCORRECTO: 3,
+  CURSO_NO_PERTENECE_A_SU_PLAN: 4,
+  CURSO_DE_OTRA_MENCION: 5,
+  ELECTIVO_NO_PERMITIDO: 6,
+  REQUISITO_EN_VERANO: 7,
+  CUMPLE_POR_FLEXIBILIDAD: 8
+};
+const ISSUES_WITH_MESSAGE = new Set(['REQUISITOS_FALTANTES', 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS']);
 
 /* =========================
    ENCABEZADOS DE SALIDA
 ========================= */
 const MAIN_HEADERS_GENERATED = [
   'SEGUIMIENTO', 'PRIMERA DETECCION',
-  'CARRERA', 'CATALOGO', 'PLAN DEL ALUMNO', 'NRC', 'NRC CORRECTO',
-  'CODIGO INSCRITO', 'TITULO INSCRITO',
-  'ISSUE_TYPE',
-  'CODIGO_ESPERADO_PLAN', 'TITULO_ESPERADO_PLAN',
-  'ELECTIVO_EN_POOL', 'ELECTIVO_PE', 'ELECTIVO_ESPECIALIDAD_OK',
+  'CARRERA', 'MENCION', 'CATALOGO', 'PLAN DEL ALUMNO', 'NRC INSCRITO', 'NRC CORRECTO',
+  'CODIGO INSCRITO', 'TITULO INSCRITO', 'ISSUE_TYPE', 'CODIGO_ESPERADO_PLAN',
   'EN LISTA FLEXIBLE', 'SCT APROBADOS',
-  'REQUISITOS PLAN ALUMNO (RAW)', 'REQUISITOS PLAN ALTERNO (RAW)',
-  'DETALLE INCUMPLIMIENTO FINAL', 'MENSAJE PARA ESTUDIANTE',
-  'INFO VERANO', 'REQUISITOS FALTANTES (CODIGOS)', 'NOTAS EQUIVALENCIAS',
-  'CASO_ID'
+  'REQUISITOS PLAN ALUMNO', 'REQUISITOS PLAN ALTERNO',
+  'DETALLE INCUMPLIMIENTO FINAL', 'INFO VERANO', 'REQUISITOS FALTANTES (CODIGOS)',
+  'CASO_ID', 'MENSAJE PARA ESTUDIANTE'
 ];
 
 /* Columnas generadas por versiones anteriores: no se tratan como manuales. */
 const LEGACY_GENERATED_HEADERS = [
   'MISSING_CODES_JSON', 'MISSING_TITLES_JSON', 'MISSING_CODES_ALT_JSON', 'MISSING_TITLES_ALT_JSON',
-  'PASO2_CAPP_APROBADO', 'PASO2_CODIGO_ALTERNATIVO_APROBADO', 'PASO2_NOTAS', 'PRIMERA DETECCIÓN'
+  'PASO2_CAPP_APROBADO', 'PASO2_CODIGO_ALTERNATIVO_APROBADO', 'PASO2_NOTAS', 'PRIMERA DETECCIÓN',
+  // columnas de v3-v7 que ya no se muestran
+  'NRC', 'TITULO_ESPERADO_PLAN', 'ELECTIVO_EN_POOL', 'ELECTIVO_PE',
+  'ELECTIVO_ESPECIALIDAD_OK', 'REQUISITOS PLAN ALUMNO (RAW)', 'REQUISITOS PLAN ALTERNO (RAW)',
+  'NOTAS EQUIVALENCIAS'
 ];
 
 const HIST_HEADERS_FIXED = [
@@ -199,8 +285,62 @@ const HIST_HEADERS_FIXED = [
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Auditoría')
-    .addItem('▶ Ejecutar auditoría completa', 'ejecutarAuditoria')
+    .addItem('1. Crear hojas necesarias', 'crearHojasNecesarias')
+    .addItem('2. ▶ Ejecutar auditoría completa', 'ejecutarAuditoria')
     .addToUi();
+}
+
+/**
+ * Crea las hojas que el script necesita y que aún no existen. Nunca
+ * modifica ni borra una hoja existente.
+ *   - Configuración con valores por defecto: CONFIG_PLANES, CONFIG_GENERAL,
+ *     EXCLUSIONES, EQUIVALENCIAS, LISTA_FLEXIBLE, MENCIONES,
+ *     HOMOLOGACIONES NO EQUIVALENTES.
+ *   - Tablas de datos vacías con encabezado: ELECTIVOS, las hojas de
+ *     catálogo de CONFIG_PLANES y una plantilla de homologación.
+ *   - Hojas de reportes vacías con su nombre estándar.
+ */
+function crearHojasNecesarias() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const created = ensureConfigSheets_(ss);
+
+  const addSheet = (name, header) => {
+    if (ss.getSheetByName(name)) return;
+    const sh = ss.insertSheet(name);
+    if (header && header.length) {
+      sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
+      sh.setFrozenRows(1);
+    }
+    created.push(`se creó ${name}`);
+  };
+
+  addSheet(SH.ELECTIVOS, TEMPLATE_HEADERS.ELECTIVOS);
+  for (const p of readPlansConfig_(ss)) addSheet(p.hoja, TEMPLATE_HEADERS.CATALOGO);
+  for (const name of general_equivalenceSheets_(ss)) addSheet(name, TEMPLATE_HEADERS.CATALOGO);
+
+  const prefix = readGeneralConfig_(ss).prefijoHomologacion;
+  const hasHomolog = ss.getSheets().some(sh => normalizeTitle_(sh.getName()).startsWith(normalizeTitle_(prefix) + ' '));
+  if (!hasHomolog) addSheet(`${prefix} (CARRERA)`, TEMPLATE_HEADERS.HOMOLOGACION);
+
+  for (const name of [SH.R_INSCRITOS, SH.R_VERANO, SH.R_CUMPLIMIENTO, SH.R_CAPP, SH.R_NRC, SH.R_VIGENTES]) {
+    const legacy = Object.values(REPORTS).find(r => r.names[0] === name);
+    const hasLegacy = legacy && legacy.names.slice(1).some(n => ss.getSheetByName(n));
+    if (!hasLegacy) addSheet(name, null);
+  }
+
+  const msg = created.length
+    ? 'Hojas creadas o completadas:\n• ' + created.join('\n• ')
+    : 'No faltaba ninguna hoja.';
+  try {
+    SpreadsheetApp.getUi().alert('Crear hojas necesarias', msg, SpreadsheetApp.getUi().ButtonSet.OK);
+  } catch (e) {
+    ss.toast(msg, 'Crear hojas necesarias', 10);
+  }
+  return created;
+}
+
+function general_equivalenceSheets_(ss) {
+  return readGeneralConfig_(ss).hojasSoloEquivalencia;
 }
 
 /* =========================
@@ -227,9 +367,11 @@ function ejecutarAuditoria() {
     writeCambiosOutput_(ss, ctx, tracking);
     writeCappOutput_(ss, result);
     writeSctControlOutput_(ss, ctx);
+    const cupos = analyzeCupos_(ctx, result);
+    writeCuposOutput_(ss, ctx, cupos);
 
     const secs = Math.round((Date.now() - t0) / 1000);
-    writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs);
+    writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos);
 
     ss.toast(
       `Casos abiertos: ${result.cases.length} · nuevos hoy: ${tracking.newToday} · ` +
@@ -247,63 +389,17 @@ function ejecutarAuditoria() {
 ========================= */
 function ensureConfigSheets_(ss) {
   const created = [];
-  for (const name of [SH.CFG_PLANES, SH.CFG_GENERAL, SH.CFG_EXCL, SH.CFG_EQUIV, SH.CFG_FLEX]) {
+  for (const name of [SH.CFG_PLANES, SH.CFG_GENERAL, SH.CFG_EXCL, SH.CFG_EQUIV, SH.CFG_FLEX, SH.CFG_MENC, SH.CFG_NOEQ]) {
     if (ss.getSheetByName(name)) continue;
     const values = DEFAULT_CFG[name];
     const sh = ss.insertSheet(name);
     sh.getRange(1, 1, values.length, values[0].length).setValues(values);
     sh.getRange(1, 1, 1, values[0].length).setFontWeight('bold');
     sh.setFrozenRows(1);
-    created.push(name);
+    created.push(`se creó ${name}`);
   }
-  ensureGeneralParams_(ss);
-  const migrated = ensurePlanRows_(ss);
-  return created.concat(migrated);
-}
-
-/**
- * Agrega a CONFIG_PLANES los planes globales nuevos (p. ej. PE2027) que aún
- * no existan, y acota el rango de la regla global que hoy los cubre
- * (PE2026 hasta 999999 -> hasta 202709). No toca reglas por carrera.
- * Devuelve descripciones de los cambios para el RESUMEN.
- */
-function ensurePlanRows_(ss) {
-  const sh = ss.getSheetByName(SH.CFG_PLANES);
-  const data = sh.getDataRange().getValues();
-  const h = headerIndex_(data[0]);
-  const cCar = h.get('CARRERA'), cDesde = h.get('CATALOGO_DESDE'), cHasta = h.get('CATALOGO_HASTA'), cId = h.get('PLAN_ID');
-  if ([cCar, cDesde, cHasta, cId].some(x => x === undefined)) return [];
-
-  const changes = [];
-  const haveIds = new Set(data.slice(1).map(r => asText_(r[cId]).trim().toUpperCase()));
-  const defaults = DEFAULT_CFG[SH.CFG_PLANES];
-  const dh = headerIndex_(defaults[0]);
-
-  for (const def of defaults.slice(1)) {
-    const id = asText_(def[dh.get('PLAN_ID')]).trim().toUpperCase();
-    if (def[dh.get('CARRERA')] !== '*' || haveIds.has(id)) continue;
-    const desde = Number(def[dh.get('CATALOGO_DESDE')]);
-
-    // Acotar reglas globales existentes que cubren el nuevo rango
-    for (let i = 1; i < data.length; i++) {
-      if (asText_(data[i][cCar]).trim() !== '*') continue;
-      const d = toNumberStrict_(data[i][cDesde]);
-      const hs = toNumberStrict_(data[i][cHasta]);
-      if ((isNaN(d) || d < desde) && (isNaN(hs) || hs >= desde)) {
-        sh.getRange(i + 1, cHasta + 1).setValue(desde - 1);
-        changes.push(`${SH.CFG_PLANES}: ${asText_(data[i][cId])} ahora llega hasta ${desde - 1}`);
-      }
-    }
-
-    // Nueva fila, respetando el orden de columnas de la hoja
-    const row = data[0].map(name => {
-      const j = dh.get(asText_(name).trim().toUpperCase());
-      return j === undefined ? '' : def[j];
-    });
-    sh.getRange(sh.getLastRow() + 1, 1, 1, row.length).setValues([row]);
-    changes.push(`${SH.CFG_PLANES}: se agregó el plan ${def[dh.get('PLAN_ID')]}`);
-  }
-  return changes;
+  const added = ensureGeneralParams_(ss);
+  return created.concat(added);
 }
 
 /** Agrega a CONFIG_GENERAL los parámetros nuevos que aún no existan. */
@@ -313,6 +409,7 @@ function ensureGeneralParams_(ss) {
   const have = new Set(data.map(r => asText_(r[0]).trim().toUpperCase()));
   const missing = DEFAULT_CFG[SH.CFG_GENERAL].slice(1).filter(r => !have.has(r[0]));
   if (missing.length) sh.getRange(data.length + 1, 1, missing.length, 3).setValues(missing);
+  return missing.map(r => `${SH.CFG_GENERAL}: se agregó ${r[0]}`);
 }
 
 function readGeneralConfig_(ss) {
@@ -320,17 +417,45 @@ function readGeneralConfig_(ss) {
   const map = new Map();
   for (let i = 1; i < data.length; i++) {
     const k = asText_(data[i][0]).trim().toUpperCase();
-    if (k) map.set(k, asText_(data[i][1]).trim());
+    if (!k) continue;
+    const v = data[i][1];
+    map.set(k, v instanceof Date ? formatFechaEs_(v) : asText_(v).trim());
   }
   const get = (k, def) => (map.has(k) && map.get(k) !== '') ? map.get(k) : def;
+  const yes = (k, def) => /^S/i.test(get(k, def));
 
   return {
     periodoRevision: get('PERIODO_REVISION', ''),
     categoriaSolicitudes: get('CATEGORIA_SOLICITUDES', 'Toma de Ramos'),
     fechaLimite: get('FECHA_LIMITE_SOLICITUDES', '(fecha por definir)'),
     hojasSoloEquivalencia: splitList_(get('HOJAS_SOLO_EQUIVALENCIA', '')),
-    prefijosIngenieria: new Set(splitList_(get('PREFIJOS_INGENIERIA', 'ING,ICI,ICC,ICE,IOC,ICA,ICQ')).map(x => x.toUpperCase()))
+    prefijosIngenieria: new Set(splitList_(get('PREFIJOS_INGENIERIA', 'ING,ICI,ICC,ICE,IOC,ICA,ICQ')).map(x => x.toUpperCase())),
+    prefijoHomologacion: get('PREFIJO_HOMOLOGACION', 'HOMOLOGACION'),
+    homologacionesEnRequisitos: yes('HOMOLOGACIONES_EN_REQUISITOS', 'SI'),
+    reportarFlexibles: yes('REPORTAR_FLEXIBLES', 'SI'),
+    validarMencion: yes('VALIDAR_MENCION', 'SI'),
+    umbralCupos: parsePercent_(get('UMBRAL_CUPOS_CRITICOS', '90%'), 0.9)
   };
+}
+
+/** "jueves 04 de marzo" */
+function formatFechaEs_(d) {
+  const dias = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+  const meses = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
+    'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  const tz = Session.getScriptTimeZone();
+  const y = Number(Utilities.formatDate(d, tz, 'yyyy'));
+  const m = Number(Utilities.formatDate(d, tz, 'MM'));
+  const day = Number(Utilities.formatDate(d, tz, 'dd'));
+  const dow = new Date(Date.UTC(y, m - 1, day)).getUTCDay();
+  return `${dias[dow]} ${String(day).padStart(2, '0')} de ${meses[m - 1]}`;
+}
+
+/** "90%", "90", "0,9" o 0.9 -> 0.9 */
+function parsePercent_(v, def) {
+  const n = toNumberStrict_(asText_(v).replace('%', ''));
+  if (isNaN(n) || n <= 0) return def;
+  return n > 1 ? n / 100 : n;
 }
 
 function readPlansConfig_(ss) {
@@ -344,26 +469,31 @@ function readPlansConfig_(ss) {
     familia: mustCol_(h, 'FAMILIA'),
     etiqueta: mustCol_(h, 'ETIQUETA_MENSAJE'),
     hoja: mustCol_(h, 'HOJA_CATALOGO'),
-    ct: mustCol_(h, 'PERMITE_CT')
+    ct: findColOneOf_(h, ['PERMITE_CT'])
   };
 
   const rows = [];
   for (let i = 1; i < data.length; i++) {
     const r = data[i];
-    const id = asText_(r[c.id]).trim();
+    const id = asText_(r[c.id]).trim().replace(/\s+/g, '');
     if (!id) continue;
     const hoja = asText_(r[c.hoja]).trim();
     if (!hoja) throw new Error(`${SH.CFG_PLANES}: el plan ${id} no tiene HOJA_CATALOGO.`);
-    rows.push({
-      carrera: asText_(r[c.carrera]).trim().toUpperCase() || '*',
-      desde: toNumberStrict_(r[c.desde]),
-      hasta: toNumberStrict_(r[c.hasta]),
-      id,
-      familia: asText_(r[c.familia]).trim().toUpperCase(),
-      etiqueta: asText_(r[c.etiqueta]).trim() || id,
-      hoja,
-      permiteCt: /^S/i.test(asText_(r[c.ct]).trim())
-    });
+    const familia = asText_(r[c.familia]).trim().toUpperCase().replace(/\s+/g, '');
+    const ctRaw = c.ct === null ? '' : asText_(r[c.ct]).trim();
+    const carreras = splitList_(asText_(r[c.carrera])).map(x => x.toUpperCase());
+    for (const carrera of (carreras.length ? carreras : ['*'])) {
+      rows.push({
+        carrera,
+        desde: toNumberStrict_(r[c.desde]),
+        hasta: toNumberStrict_(r[c.hasta]),
+        id,
+        familia,
+        etiqueta: asText_(r[c.etiqueta]).trim() || id,
+        hoja,
+        permiteCt: ctRaw ? /^S/i.test(ctRaw) : familia === 'OLD'
+      });
+    }
   }
   if (!rows.length) throw new Error(`${SH.CFG_PLANES} no tiene planes configurados.`);
   return rows;
@@ -417,13 +547,122 @@ function readEquivalencias_(ss) {
   return pairs;
 }
 
-function readFlexTitles_(ss) {
+/**
+ * LISTA_FLEXIBLE: columna TITULO (o la columna A si no hay encabezado
+ * TITULO) y, opcional, una columna cuyo encabezado contenga "MINIMO".
+ */
+function readFlexRows_(ss) {
   const data = mustGetSheet_(ss, SH.CFG_FLEX).getDataRange().getValues();
+  if (!data.length) return [];
+  const hdr = data[0].map(x => normalizeTitle_(x));
+  let cTit = hdr.indexOf('TITULO');
+  if (cTit < 0) cTit = 0;
+  const cMin = hdr.findIndex(x => x.indexOf('MINIMO') !== -1);
+  // Columnas "REQUISITOS PE2026", "REQUISITOS PE2027"... -> familia del plan
+  const reqCols = [];
+  hdr.forEach((x, j) => {
+    const m = x.match(/^REQUISITOS?\s+(PE\s*\d{4})$/);
+    if (m) reqCols.push({ col: j, familia: m[1].replace(/\s+/g, '') });
+  });
   const out = [];
   for (let i = 1; i < data.length; i++) {
-    const t = asText_(data[i][0]).trim();
-    if (t) out.push(t);
+    const t = asText_(data[i][cTit]).trim();
+    if (!t) continue;
+    const reqs = reqCols
+      .map(rc => ({ familia: rc.familia, req: asText_(data[i][rc.col]).trim() }))
+      .filter(x => x.req);
+    out.push({ title: t, minimo: cMin >= 0 ? asText_(data[i][cMin]).trim() : '', reqs });
   }
+  return out;
+}
+
+/** HOMOLOGACIONES NO EQUIVALENTES: pares (a, b) que no se consideran equivalentes. */
+function readNoEquivalentes_(ss) {
+  const pairs = new Set();
+  const sh = ss.getSheetByName(SH.CFG_NOEQ);
+  if (!sh) return pairs;
+  const data = sh.getDataRange().getValues();
+  for (let i = 1; i < data.length; i++) {
+    const a = extractCodes_(data[i][0]);
+    const b = extractCodes_(data[i][1]);
+    for (const x of a) for (const y of b) {
+      if (x === y) continue;
+      pairs.add(`${x}|${y}`);
+      pairs.add(`${y}|${x}`);
+    }
+  }
+  return pairs;
+}
+
+/** MENCIONES: carrera -> identificadores y nombres en UG101. */
+function readMenciones_(ss) {
+  const sh = ss.getSheetByName(SH.CFG_MENC);
+  const byCarrera = new Map();
+  if (!sh) return { byCarrera };
+  const data = sh.getDataRange().getValues();
+  for (let i = 1; i < data.length; i++) {
+    const car = asText_(data[i][0]).trim().toUpperCase();
+    const men = asText_(data[i][1]).trim().toUpperCase();
+    const id = asText_(data[i][2]).trim().toLowerCase();
+    if (!car || !men) continue;
+    let e = byCarrera.get(car);
+    if (!e) { e = { ids: new Map(), byName: new Map() }; byCarrera.set(car, e); }
+    if (id) e.ids.set(id, men);
+    e.byName.set(normalizeTitle_(men), men);
+    for (const alias of asText_(data[i][3]).split(/[;|]+/)) {
+      const a = normalizeTitle_(alias);
+      if (a) e.byName.set(a, men);
+    }
+  }
+  return { byCarrera };
+}
+
+/** Mención de un alumno a partir del texto de UG101 (puede traer varias separadas por coma). */
+function resolveMencion_(menciones, carrera, raw) {
+  const e = menciones.byCarrera.get(asText_(carrera).trim().toUpperCase());
+  if (!e) return '';
+  for (const part of asText_(raw).split(/[,;|]+/)) {
+    const m = e.byName.get(normalizeTitle_(part));
+    if (m) return m;
+  }
+  return '';
+}
+
+/**
+ * Hojas de homologación: cada fila relaciona los códigos que aparecen en
+ * ella (una columna por plan). Relación de un paso: un código queda
+ * homologado con los códigos de sus mismas filas.
+ */
+function readHomologaciones_(ss, prefix, noEq) {
+  const index = new Map();
+  const sheets = [];
+  const p = normalizeTitle_(prefix);
+  if (!p) return { index, sheets };
+  for (const sh of ss.getSheets()) {
+    const nm = normalizeTitle_(sh.getName());
+    if (!nm.startsWith(p) || nm === normalizeTitle_(SH.CFG_NOEQ)) continue;
+    sheets.push(sh.getName());
+    const data = sh.getDataRange().getValues();
+    for (const row of data) {
+      const codes = new Set();
+      for (const cell of row) for (const c of extractCodes_(cell)) codes.add(c);
+      if (codes.size < 2) continue;
+      for (const a of codes) {
+        let s = index.get(a);
+        if (!s) { s = new Set(); index.set(a, s); }
+        for (const b of codes) if (b !== a && !(noEq && noEq.has(`${a}|${b}`))) s.add(b);
+      }
+    }
+  }
+  return { index, sheets };
+}
+
+function extractCodes_(v) {
+  const out = [];
+  const s = asText_(v).toUpperCase().replace(/ /g, ' ');
+  CODE_RE_G.lastIndex = 0;
+  let m;
+  while ((m = CODE_RE_G.exec(s)) !== null) out.push(m[1] + m[2]);
   return out;
 }
 
@@ -437,20 +676,22 @@ function loadContext_(ss) {
   const general = readGeneralConfig_(ss);
   const plans = readPlansConfig_(ss);
   const excl = readExclusions_(ss);
+  const menciones = readMenciones_(ss);
+  const noEq = readNoEquivalentes_(ss);
+  const homolog = readHomologaciones_(ss, general.prefijoHomologacion, noEq);
 
-  // Reportes de Banner en su formato original (o formato antiguo, como respaldo)
+  // Reportes de Banner
   const inputs = loadInputs_(ss, general);
 
   // Catálogos de los planes (uno por hoja, aunque varios planes la compartan)
-  // Si falta una hoja, no se detiene la auditoría: sus alumnos se informan aparte.
   const catalogs = new Map();
   const missingCatalogs = new Map();   // hoja -> [PLAN_ID]
   for (const p of plans) {
     if (catalogs.has(p.hoja)) continue;
     const sh = ss.getSheetByName(p.hoja);
     if (!sh) {
-      if (!missingCatalogs.has(p.hoja)) missingCatalogs.set(p.hoja, []);
-      missingCatalogs.get(p.hoja).push(p.id);
+      if (!missingCatalogs.has(p.hoja)) missingCatalogs.set(p.hoja, new Set());
+      missingCatalogs.get(p.hoja).add(p.id);
       continue;
     }
     catalogs.set(p.hoja, buildCatalogIndex_(sh, p.hoja));
@@ -458,7 +699,7 @@ function loadContext_(ss) {
   if (!catalogs.size) throw new Error(`${SH.CFG_PLANES}: no existe ninguna de las hojas de catálogo configuradas.`);
   for (const [hoja, ids] of missingCatalogs.entries()) {
     inputs.alerts.push(['CATALOGO NO CARGADO', hoja,
-      `No existe la hoja "${hoja}" (plan ${ids.join(', ')}). Los alumnos de ese plan no se validan hasta agregarla.`]);
+      `No existe la hoja "${hoja}" (plan ${Array.from(ids).join(', ')}). Los alumnos de ese plan no se validan hasta agregarla.`]);
   }
   const planCatalogs = Array.from(catalogs.values());
 
@@ -471,13 +712,14 @@ function loadContext_(ss) {
 
   const courseEquivalence = buildCourseEquivalenceIndex_(
     planCatalogs.concat(equivOnly),
-    readEquivalencias_(ss)
+    readEquivalencias_(ss),
+    general.homologacionesEnRequisitos ? homolog.index : null,
+    noEq
   );
 
-  const flexTitles = readFlexTitles_(ss);
-  const flex = buildFlexIndex_(flexTitles, planCatalogs);
+  const flex = buildFlexIndex_(readFlexRows_(ss), planCatalogs);
 
-  const electivos = buildElectivosIndex_(mustGetSheet_(ss, SH.ELECTIVOS));
+  const electivos = buildElectivosIndex_(mustGetSheet_(ss, SH.ELECTIVOS), menciones);
   const nrcIndex = buildNrcPorPeriodoIndex_(inputs.nrc, inputs.period);
   const cum = buildCumplimientoIndex_(inputs.cumplimiento);
 
@@ -489,14 +731,19 @@ function loadContext_(ss) {
     for (const c of codes) if (!m.has(c)) m.set(c, 'CODIGO ALTERNATIVO');
   }
 
-  // Carrera: UG101 (alumnos vigentes) si está disponible; si no, RA311.
+  // Carrera y mención: UG101 (alumnos vigentes) si está disponible; si no, RA311.
   const carreraByRut = new Map(cum.carreraByRut);
+  const mencionByRut = new Map();
   if (inputs.alumnos) {
     const h = headerIndex_(inputs.alumnos[0]);
     for (let i = 1; i < inputs.alumnos.length; i++) {
-      const rut = cleanRut_(inputs.alumnos[i][h.get('RUT')]);
-      const car = asText_(inputs.alumnos[i][h.get('CARRERA')]).trim();
-      if (rut && car) carreraByRut.set(rut, car);
+      const r = inputs.alumnos[i];
+      const rut = cleanRut_(r[h.get('RUT')]);
+      const car = asText_(r[h.get('CARRERA')]).trim();
+      if (!rut) continue;
+      if (car) carreraByRut.set(rut, car);
+      const men = resolveMencion_(menciones, car || carreraByRut.get(rut), r[h.get('MENCION')]);
+      if (men) mencionByRut.set(rut, men);
     }
   }
 
@@ -506,14 +753,15 @@ function loadContext_(ss) {
     : { rows: [], codesByRut: new Map(), nrcsByRut: new Map() };
 
   return {
-    now, todayKey, general, plans, excl,
+    now, todayKey, general, plans, excl, menciones, homolog, noEqCount: noEq.size / 2,
     catalogs, planCatalogs, courseEquivalence, flex,
-    electivos, nrcIndex, cum, extraApproved, carreraByRut,
+    electivos, nrcIndex, nrcData: inputs.nrc, cum, extraApproved, carreraByRut, mencionByRut,
     ramos, verano,
     period: inputs.period,
     summerPeriod: inputs.summerPeriod,
     sources: inputs.sources,
-    inputAlerts: inputs.alerts
+    inputAlerts: inputs.alerts,
+    hasAlumnos: !!inputs.alumnos
   };
 }
 
@@ -553,112 +801,116 @@ function readEnrollments_(data) {
 }
 
 /* =========================
-   REPORTES DE ENTRADA (formato original Banner)
-   - Se identifican por el código en el título (UG307, RA311, RA307,
-     UG201, UG101), sin importar el nombre de la hoja.
-   - El encabezado se busca automáticamente (las filas de título se ignoran).
-   - Si hay varias hojas del mismo reporte, se usa la de fecha
-     "Información obtenida al ..." más reciente.
-   - Si no hay reporte original, se usan las hojas con formato antiguo
-     (RAMOS INSCRITOS, CUMPLIMIENTO MALLA, etc.) como respaldo.
+   REPORTES DE ENTRADA
+   Se buscan, en orden: la hoja con nombre estándar, la hoja con nombre
+   antiguo y, por último, cualquier hoja cuyo título (primeras filas)
+   contenga el código del reporte.
 ========================= */
 const REPORTS = {
-  UG307: { label: 'UG307 - Ramos Inscritos por Periodo', key: ['RUT', 'NRC'], legacy: [SH.RAMOS, SH.VERANO] },
-  RA311: { label: 'RA311 - Cumplimiento de Malla', key: ['RUT', 'CREDITOS'], legacy: [SH.CUMPLIMIENTO] },
-  RA307: { label: 'RA307 - CAPP Adicional', key: ['RUT', 'NOTA'], legacy: [SH.CAPP_ADICIONAL] },
-  UG201: { label: 'UG201 - Listado de NRC por Periodo', key: ['NRC', 'PERIODO'], legacy: [SH.NRC] },
-  UG101: { label: 'UG101 - Listado Alumnos Vigentes', key: ['RUT', 'CARRERA'], legacy: [] }
+  UG307: { label: 'UG307 - Ramos Inscritos por Periodo', key: ['RUT', 'NRC'], names: [SH.R_INSCRITOS, SH.RAMOS] },
+  UG307V: { label: 'UG307 - Ramos Inscritos (verano)', key: ['RUT', 'NRC'], names: [SH.R_VERANO, SH.VERANO] },
+  RA311: { label: 'RA311 - Cumplimiento de Malla', key: ['RUT', 'CREDITOS'], names: [SH.R_CUMPLIMIENTO, SH.CUMPLIMIENTO] },
+  RA307: { label: 'RA307 - CAPP Adicional', key: ['RUT', 'NOTA'], names: [SH.R_CAPP, SH.CAPP_ADICIONAL] },
+  UG201: { label: 'UG201 - Listado de NRC por Periodo', key: ['NRC', 'PERIODO'], names: [SH.R_NRC, SH.NRC] },
+  UG101: { label: 'UG101 - Listado Alumnos Vigentes', key: ['RUT', 'CARRERA'], names: [SH.R_VIGENTES, SH.VIGENTES_OLD] }
 };
 
 function loadInputs_(ss, general) {
   const alerts = [];
   const sources = [];
-  const candidates = findReportSheets_(ss);
+  let titled = null;   // hojas detectadas por título (se calcula solo si hace falta)
 
-  const pick = code => {
-    const list = candidates.filter(c => c.code === code).sort((a, b) => b.ts - a.ts);
-    if (list.length > 1) {
-      alerts.push(['REPORTE DUPLICADO', code,
-        `Se usa "${list[0].sheet.getName()}" (${list[0].tsText}); se ignoran: ${list.slice(1).map(x => `"${x.sheet.getName()}"`).join(', ')}.`]);
-    }
-    if (list.length) return list[0];
-    for (const name of REPORTS[code].legacy) {
+  const find = code => {
+    const def = REPORTS[code];
+    for (const name of def.names) {
       const sh = ss.getSheetByName(name);
-      if (sh && sh.getLastRow() > 1) return { sheet: sh, code, ts: 0, tsText: 'formato antiguo', legacy: true };
+      if (sh && sh.getLastRow() > 1) {
+        return { sheet: sh, tsText: name === def.names[0] ? '' : 'nombre antiguo' };
+      }
     }
-    return null;
+    if (code === 'UG307V') return null;
+    if (!titled) titled = findReportSheets_(ss);
+    const list = titled.filter(c => c.code === code).sort((a, b) => b.ts - a.ts);
+    return list.length ? { sheet: list[0].sheet, tsText: `detectado por título: ${list[0].tsText}` } : null;
   };
 
-  const loadOne = (code, required, normalizer) => {
-    const src = pick(code);
-    if (!src) {
-      if (required) throw new Error(`Falta el reporte ${REPORTS[code].label}. Importa el archivo original como una hoja nueva.`);
-      sources.push([code, '(no disponible)', '', 0]);
-      return null;
-    }
+  const readSrc = (code, normalizer) => {
+    const src = find(code);
+    if (!src) return null;
     const t = readReportTable_(src.sheet, REPORTS[code].key);
     const data = normalizer(t);
-    sources.push([code, src.sheet.getName(), src.tsText, data.length - 1]);
-    return data;
+    src.timestamp = reportTimestamp_(src.sheet);
+    return { src, data };
   };
 
-  /* --- UG307: inscripciones (período a revisar y, si corresponde, verano) --- */
-  const ug307 = candidates.filter(c => c.code === 'UG307');
-  if (!ug307.length) {
-    for (const name of REPORTS.UG307.legacy) {
-      const sh = ss.getSheetByName(name);
-      if (sh && sh.getLastRow() > 1) ug307.push({ sheet: sh, code: 'UG307', ts: 0, tsText: 'formato antiguo', legacy: true });
-    }
-  }
-  if (!ug307.length) throw new Error(`Falta el reporte ${REPORTS.UG307.label}.`);
+  const describe = (code, src, rows) => {
+    const extra = [src.timestamp, src.tsText].filter(Boolean).join(' · ');
+    sources.push([code, src.sheet.getName(), extra || '(sin fecha en el reporte)', rows]);
+  };
 
-  // Para cada período presente, la hoja más reciente que lo contiene.
-  const byPeriod = new Map();   // período -> { src, rows }
-  for (const src of ug307) {
-    const data = normalizeRamos_(readReportTable_(src.sheet, REPORTS.UG307.key));
-    const parts = new Map();
-    for (let i = 1; i < data.length; i++) {
-      const p = cleanCatalog_(data[i][5]);
-      if (!parts.has(p)) parts.set(p, []);
-      parts.get(p).push(data[i]);
-    }
-    for (const [p, rows] of parts.entries()) {
-      const prev = byPeriod.get(p);
-      if (!prev || src.ts > prev.src.ts) byPeriod.set(p, { src, rows, header: data[0] });
-    }
-  }
+  /* --- UG307: período a revisar --- */
+  const ins = readSrc('UG307', normalizeRamos_);
+  if (!ins) throw new Error(`Falta la hoja "${SH.R_INSCRITOS}" (${REPORTS.UG307.label}).`);
+  const byPeriodIns = splitByPeriod_(ins.data);
 
   let period = cleanCatalog_(general.periodoRevision);
   if (!period) {
-    const regular = Array.from(byPeriod.keys()).filter(p => /^\d{6}$/.test(p) && !p.endsWith('65')).sort();
+    const regular = Array.from(byPeriodIns.keys()).filter(p => /^\d{6}$/.test(p) && !p.endsWith('65')).sort();
     period = regular.length ? regular[regular.length - 1] : '';
   }
   if (!/^\d{6}$/.test(period)) {
     throw new Error('No fue posible determinar el período a revisar. Indícalo en CONFIG_GENERAL (PERIODO_REVISION).');
   }
-  const main = byPeriod.get(period);
-  if (!main) {
-    throw new Error(`No hay inscripciones del período ${period} en los reportes UG307 disponibles ` +
-      `(períodos encontrados: ${Array.from(byPeriod.keys()).join(', ') || 'ninguno'}).`);
+  const mainRows = byPeriodIns.get(period);
+  if (!mainRows || !mainRows.length) {
+    throw new Error(`"${ins.src.sheet.getName()}" no tiene inscripciones del período ${period} ` +
+      `(períodos encontrados: ${Array.from(byPeriodIns.keys()).join(', ') || 'ninguno'}).`);
   }
-  const ramos = [main.header].concat(main.rows);
-  sources.push([`UG307 (${period})`, main.src.sheet.getName(), main.src.tsText, main.rows.length]);
+  for (const p of byPeriodIns.keys()) {
+    if (p !== period && !p.endsWith('65')) {
+      alerts.push(['UG307 CON OTRO PERIODO', p, `"${ins.src.sheet.getName()}" trae ${byPeriodIns.get(p).length} inscripciones de ${p}; se ignoran.`]);
+    }
+  }
+  const ramos = [ins.data[0]].concat(mainRows);
+  describe(`UG307 (${period})`, ins.src, mainRows.length);
 
-  // Verano: solo para la toma de ramos de primer semestre (período terminado en 10).
+  /* --- Verano: solo para primer semestre (período terminado en 10) --- */
   let verano = null;
   let summerPeriod = '';
   if (period.endsWith('10')) {
     summerPeriod = `${Number(period.slice(0, 4)) - 1}65`;
-    const s = byPeriod.get(summerPeriod);
-    if (!s) {
-      throw new Error(`El período ${period} es de primer semestre y requiere el reporte UG307 del verano ${summerPeriod}. ` +
-        'Importa ese reporte como una hoja nueva y vuelve a ejecutar.');
+    let rows = (byPeriodIns.get(summerPeriod) || []).slice();
+    const ver = readSrc('UG307V', normalizeRamos_);
+    if (ver) {
+      const byP = splitByPeriod_(ver.data);
+      const sRows = byP.get(summerPeriod) || [];
+      for (const p of byP.keys()) {
+        if (p !== summerPeriod) {
+          alerts.push(['UG307 VERANO CON OTRO PERIODO', p, `"${ver.src.sheet.getName()}" trae ${byP.get(p).length} inscripciones de ${p}; se esperaba ${summerPeriod}.`]);
+        }
+      }
+      rows = rows.concat(sRows);
+      describe(`UG307 (${summerPeriod}, verano)`, ver.src, sRows.length);
     }
-    verano = [s.header].concat(s.rows);
-    sources.push([`UG307 (${summerPeriod}, verano)`, s.src.sheet.getName(), s.src.tsText, s.rows.length]);
+    if (!rows.length) {
+      throw new Error(`El período ${period} es de primer semestre y requiere las inscripciones del verano ${summerPeriod}. ` +
+        `Pega el UG307 del verano en la hoja "${SH.R_VERANO}" y vuelve a ejecutar.`);
+    }
+    verano = [ins.data[0]].concat(dedupeRows_(rows));
   }
 
   /* --- Resto de reportes --- */
+  const loadOne = (code, required, normalizer) => {
+    const r = readSrc(code, normalizer);
+    if (!r) {
+      if (required) throw new Error(`Falta la hoja "${REPORTS[code].names[0]}" (${REPORTS[code].label}).`);
+      sources.push([code, '(no disponible)', '', 0]);
+      return null;
+    }
+    describe(code, r.src, r.data.length - 1);
+    return r.data;
+  };
+
   const cumplimiento = loadOne('RA311', true, normalizeCumplimiento_);
   const capp = loadOne('RA307', false, normalizeCapp_);
   const nrc = loadOne('UG201', true, normalizeNrc_);
@@ -669,10 +921,45 @@ function loadInputs_(ss, general) {
   for (let i = 1; i < nrc.length; i++) { const p = cleanCatalog_(nrc[i][5]); if (p) nrcPeriods.add(p); }
   if (nrcPeriods.size && !nrcPeriods.has(period)) {
     alerts.push(['UG201 DE OTRO PERIODO', Array.from(nrcPeriods).join(', '),
-      `El listado de NRC corresponde a ${Array.from(nrcPeriods).join(', ')} y se revisa ${period}: no se calculará NRC CORRECTO hasta importar el UG201 de ${period}.`]);
+      `El listado de NRC corresponde a ${Array.from(nrcPeriods).join(', ')} y se revisa ${period}: no se calculará NRC CORRECTO hasta pegar el UG201 de ${period}.`]);
   }
 
   return { period, summerPeriod, ramos, verano, cumplimiento, capp, nrc, alumnos, sources, alerts };
+}
+
+function splitByPeriod_(data) {
+  const parts = new Map();
+  for (let i = 1; i < data.length; i++) {
+    const p = cleanCatalog_(data[i][5]);
+    if (!parts.has(p)) parts.set(p, []);
+    parts.get(p).push(data[i]);
+  }
+  return parts;
+}
+
+function dedupeRows_(rows) {
+  const seen = new Set();
+  return rows.filter(r => {
+    const k = `${cleanRut_(r[0])}|${cleanNrc_(r[4])}|${cleanCode_(r[1])}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/** Texto "Información obtenida al ..." de las primeras filas, si existe. */
+function reportTimestamp_(sheet) {
+  const lastRow = sheet.getLastRow();
+  const lastCol = sheet.getLastColumn();
+  if (lastRow < 1 || lastCol < 1) return '';
+  const top = sheet.getRange(1, 1, Math.min(10, lastRow), Math.min(5, lastCol)).getValues();
+  for (const row of top) {
+    for (const cell of row) {
+      const t = asText_(cell).match(/(\d{2})\/(\d{2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+      if (t && /obtenid/i.test(asText_(cell))) return t[0];
+    }
+  }
+  return '';
 }
 
 /** Busca hojas cuyo título (primeras filas) contiene el código de un reporte. */
@@ -705,7 +992,7 @@ function findReportSheets_(ss) {
     let ts = 0;
     const t = tsText.match(/(\d{2})\/(\d{2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
     if (t) ts = new Date(+t[3], +t[2] - 1, +t[1], +t[4], +t[5], +(t[6] || 0)).getTime();
-    out.push({ sheet: sh, code, ts, tsText: tsText || '(sin fecha)', legacy: false });
+    out.push({ sheet: sh, code, ts, tsText: tsText || '(sin fecha)' });
   }
   return out;
 }
@@ -834,7 +1121,10 @@ function normalizeCapp_(t) {
 /** UG201 -> NRC, CODIGO, LISTA CRUZADA, SECC., TIPO, PERIODO */
 function normalizeNrc_(t) {
   const g = colGetter_(t);
-  const out = [['NRC', 'CODIGO', 'LISTA CRUZADA', 'SECC.', 'TIPO', 'PERIODO']];
+  const out = [['NRC', 'CODIGO', 'LISTA CRUZADA', 'SECC.', 'TIPO', 'PERIODO', 'CUPOS', 'INSCRITOS', 'TITULO', 'HORARIO']];
+  const hasCupos = g.has('CUPOS') && g.has('INSCRITOS');
+  const DAYS = [['LUNES', 'LU'], ['MARTES', 'MA'], ['MIERCOLES', 'MI'], ['MIÉRCOLES', 'MI'], ['JUEVES', 'JU'], ['VIERNES', 'VI'], ['SABADO', 'SA'], ['SÁBADO', 'SA']]
+    .filter(([name]) => g.has(name));
   for (const r of t.rows) {
     if (isRowEmpty_(r)) continue;
     const code = g.has('CODIGO') ? g.get(r, 'CODIGO') : codeFromMateriaCurso_(g.get(r, 'MATERIA'), g.get(r, 'CURSO'));
@@ -844,19 +1134,34 @@ function normalizeNrc_(t) {
       g.get(r, 'LISTA CRUZADA', 'LC'),
       g.get(r, 'SECC.', 'SECC', 'SECCION', 'SECCIÓN'),
       g.get(r, 'TIPO', 'TIPO DE REUNION', 'TIPO DE REUNIÓN'),
-      cleanCatalog_(g.get(r, 'PERIODO'))
+      cleanCatalog_(g.get(r, 'PERIODO')),
+      hasCupos ? g.get(r, 'CUPOS') : '',
+      hasCupos ? g.get(r, 'INSCRITOS') : '',
+      g.get(r, 'TITULO', 'ASIGNATURA'),
+      scheduleSlots_(r, g, DAYS)
     ]);
   }
   return out;
 }
 
-/** UG101 -> RUT, CARRERA, PERIODO CATALOGO */
+/** Bloques de horario de una fila del UG201: "CLAS LU 08:30-10:20; ..." */
+function scheduleSlots_(r, g, days) {
+  const tipo = asText_(g.get(r, 'TIPO', 'TIPO DE REUNION', 'TIPO DE REUNIÓN')).trim().toUpperCase();
+  const out = [];
+  for (const [name, abbr] of days) {
+    const t = asText_(g.get(r, name)).replace(/\s+/g, '');
+    if (t) out.push(`${tipo} ${abbr} ${t}`);
+  }
+  return out.join('; ');
+}
+
+/** UG101 -> RUT, CARRERA, PERIODO CATALOGO, MENCION */
 function normalizeAlumnos_(t) {
   const g = colGetter_(t);
-  const out = [['RUT', 'CARRERA', 'PERIODO CATALOGO']];
+  const out = [['RUT', 'CARRERA', 'PERIODO CATALOGO', 'MENCION']];
   for (const r of t.rows) {
     if (isRowEmpty_(r)) continue;
-    out.push([g.get(r, 'RUT'), g.get(r, 'CARRERA'), g.get(r, 'PERIODO CATALOGO')]);
+    out.push([g.get(r, 'RUT'), g.get(r, 'CARRERA'), g.get(r, 'PERIODO CATALOGO'), g.get(r, 'MENCION', 'MENCIÓN')]);
   }
   return out;
 }
@@ -874,12 +1179,14 @@ function analyze_(ctx) {
   const alertedRuts = new Set();
   const seenCase = new Set();
 
-  const { plans, catalogs, planCatalogs, cum } = ctx;
+  const { plans, catalogs, planCatalogs, cum, general } = ctx;
+  const useMencion = general.validarMencion && ctx.hasAlumnos;
 
   for (const en of ctx.ramos.rows) {
     const rut = en.rut;
     const code = en.code;
     const carrera = (ctx.carreraByRut.get(rut) || '').trim();
+    const mencion = useMencion ? (ctx.mencionByRut.get(rut) || '') : '';
 
     if (!cum.statusByRut.has(rut) && !alertedRuts.has(rut + '|CUM')) {
       alertedRuts.add(rut + '|CUM');
@@ -908,19 +1215,21 @@ function analyze_(ctx) {
     const otherCatalogs = planCatalogs.filter(c => c !== planCatalog);
 
     const student = {
-      rut, carrera, plan,
+      rut, carrera, plan, mencion,
       status: cum.statusByRut.get(rut) || new Map(),
       extra: ctx.extraApproved.get(rut) || new Map(),
       enrolled: ctx.ramos.codesByRut.get(rut) || new Set(),
       verano: ctx.verano.codesByRut.get(rut) || new Set(),
+      summerAsApproved: false,
       sct: cum.sctByRut.get(rut) || 0
     };
+    const studentV = Object.assign({}, student, { summerAsApproved: true });
 
     const inFlex = isFlexibleCourse_(code, en.title, ctx.flex);
     const existsInAny = planCatalogs.some(c => c.codeToReq.has(code));
 
     const base = {
-      rut, carrera, catalogo: en.catalog, plan: plan.id, planObj: plan,
+      rut, carrera, mencion, catalogo: en.catalog, plan: plan.id, planObj: plan,
       nrc: en.nrc, nrcCorrecto: '', codigo: code, titulo: en.title,
       issue: '', codEsperado: '', titEsperado: '',
       elecPool: 'NO', elecPe: '', elecEspOk: '',
@@ -931,30 +1240,82 @@ function analyze_(ctx) {
 
     const pushCase = c => {
       c.id = caseId_(c.rut, c.nrc, c.codigo);
-      if (seenCase.has(c.id)) return;   // filas duplicadas en RAMOS INSCRITOS
+      if (seenCase.has(c.id)) return;   // filas duplicadas en UG307
       seenCase.add(c.id);
       cases.push(c);
+    };
+
+    /** Código esperado en otro curso (catálogo o electivo) + NRC correcto. */
+    const pushCodigoIncorrecto = (expected, expectedTitle, detalle, extra) => {
+      const nrcInfo = findEquivalentNrc_(en.nrc, expected, ctx.nrcIndex);
+      const c = Object.assign({}, base, {
+        issue: 'CODIGO_PLAN_INCORRECTO',
+        codEsperado: expected,
+        titEsperado: expectedTitle || en.title,
+        nrcCorrecto: nrcInfo.nrc || nrcInfo.status,
+        detalle
+      }, extra || {});
+      pushCase(c);
+      nrcRows.push(nrcRow_(c, nrcInfo));
     };
 
     /* ---- Caso 0: código fuera de todos los catálogos de plan ---- */
     if (!existsInAny) {
       const elec = ctx.electivos.byCode.get(code);
       if (elec) {
-        const peOk = electivePeAllows_(elec.pe, plan, ctx.plans);
-        const espOk = electiveEspecialidadAllows_(elec.especialidades, carrera);
-        if (peOk && espOk) continue;
+        const chk = electiveCheck_(elec, plan, carrera, mencion, ctx.plans);
+        if (chk.allowed) {
+          // Requisitos del electivo
+          const reqRaw = chk.row.req;
+          if (!reqRaw) continue;
+          const ev = evaluateElectiveReq_(reqRaw, student, ctx.courseEquivalence);
+          if (ev.cumple) {
+            if (ev.extraSources.length) cappValidated.push(cappRow_(en, carrera, plan, code, ev.extraSources));
+            continue;
+          }
+          const evV = evaluateElectiveReq_(reqRaw, studentV, ctx.courseEquivalence);
+          pushCase(Object.assign({}, base, {
+            issue: evV.cumple ? 'REQUISITO_EN_VERANO' : 'REQUISITOS_FALTANTES',
+            elecPool: 'SI',
+            elecPe: Array.from(chk.row.pe).join(','),
+            elecEspOk: 'SI',
+            reqAlumno: reqRaw,
+            detalle: `Electivo: ${ev.detalle}`,
+            infoVerano: buildVeranoInfo_(ev.missingByAlt, student.verano),
+            faltantes: extractMissingCodes_(ev.missingByAlt).join(', ')
+          }));
+          continue;
+        }
+
+        // No permitido: ¿hay un curso de su plan con el mismo título? (ej. el mismo
+        // curso dictado con código de plan para otra mención)
+        const alt = findPlanCourseByTitle_(en.title, planCatalog, carrera, plan, mencion, ctx);
+        if (alt) {
+          pushCodigoIncorrecto(alt, planCatalog.codeToTitle.get(alt),
+            `Electivo ${code} no corresponde a su plan/mención (${chk.reason}); en su plan ${plan.id} el curso es ${alt}.`,
+            { elecPool: 'SI', elecPe: Array.from(elec.pe).join(',') });
+          continue;
+        }
 
         pushCase(Object.assign({}, base, {
           issue: 'ELECTIVO_NO_PERMITIDO',
           elecPool: 'SI',
           elecPe: Array.from(elec.pe).join(','),
-          elecEspOk: espOk ? 'SI' : 'NO',
-          detalle: buildElectivoNoPermitidoMsg_(code, elec, peOk, espOk, plan, carrera)
+          elecEspOk: chk.espOk ? 'SI' : 'NO',
+          detalle: `Electivo ${code} encontrado en ELECTIVOS, pero NO permitido: ${chk.reason}`
         }));
         continue;
       }
 
       if (exclCat) { incMap_(excludedCount, exclCat); continue; }
+
+      // ¿Código homologado con un curso de su plan?
+      const hom = findHomologatedInPlan_(code, en.title, planCatalog, carrera, plan, mencion, ctx);
+      if (hom) {
+        pushCodigoIncorrecto(hom, planCatalog.codeToTitle.get(hom),
+          `Se inscribió en ${code}; según las homologaciones, en su plan ${plan.id} corresponde ${hom}.`);
+        continue;
+      }
 
       noPlan.push(noPlanRow_(en, carrera, plan.id, classifyUnknownCode_(code, ctx.general)));
       continue;
@@ -962,45 +1323,57 @@ function analyze_(ctx) {
 
     /* ---- Código no existe en el catálogo del plan del alumno ---- */
     if (!planCatalog.codeToReq.has(code)) {
-      const eqCandidates = findEquivalentCandidatesInPlanByTitle_(en.title, planCatalog);
-
-      if (eqCandidates.length === 0) {
-        noPlan.push(noPlanRow_(en, carrera, plan.id, 'Código no existe en su plan y no se encontró equivalente por título'));
-        continue;
-      }
-
-      let eq = null;
+      // 1) Homologaciones  2) mismo título en su plan  3) electivo homologado
+      let eqCode = findHomologatedInPlan_(code, en.title, planCatalog, carrera, plan, mencion, ctx);
+      let eqSource = eqCode ? 'homologación' : '';
       let firstRejected = null;
-      for (const cand of eqCandidates) {
-        const chk = courseAllowedForCarrera_(planCatalog, cand, carrera, plan);
-        if (chk.allowed) { eq = { code: cand, chk }; break; }
-        if (!firstRejected) firstRejected = { code: cand, chk };
+
+      if (!eqCode) {
+        const eqCandidates = findEquivalentCandidatesInPlanByTitle_(en.title, planCatalog);
+        for (const cand of eqCandidates) {
+          const chk = courseAllowedForCarrera_(planCatalog, cand, carrera, plan);
+          if (chk.allowed) { eqCode = cand; eqSource = 'título'; break; }
+          if (!firstRejected) firstRejected = { code: cand, chk };
+        }
       }
 
-      if (!eq) {
-        const rejectedCode = firstRejected ? firstRejected.code : eqCandidates[0];
-        const reason = firstRejected ? firstRejected.chk.reason : `Ningún equivalente por título pertenece a la carrera ${carrera}.`;
-        pushCase(Object.assign({}, base, {
-          issue: 'CURSO_NO_PERTENECE_A_SU_PLAN',
-          codEsperado: rejectedCode,
-          titEsperado: planCatalog.codeToTitle.get(rejectedCode) || en.title,
-          detalle: `El código inscrito ${code} no existe en el plan ${plan.id}. ` +
-            `Se encontró el equivalente ${rejectedCode} por título, pero ${reason}`
-        }));
+      if (!eqCode) {
+        const elecCode = findHomologatedElective_(code, en.title, plan, carrera, mencion, ctx);
+        if (elecCode) {
+          const e = ctx.electivos.byCode.get(elecCode);
+          pushCodigoIncorrecto(elecCode, e ? e.title : '',
+            `Se inscribió en ${code}; para su plan ${plan.id}${mencion ? ` y mención ${mencion}` : ''} el curso corresponde al electivo ${elecCode}.`,
+            { elecPool: 'SI' });
+          continue;
+        }
+      }
+
+      if (!eqCode) {
+        if (firstRejected) {
+          pushCase(Object.assign({}, base, {
+            issue: 'CURSO_NO_PERTENECE_A_SU_PLAN',
+            codEsperado: firstRejected.code,
+            titEsperado: planCatalog.codeToTitle.get(firstRejected.code) || en.title,
+            detalle: `El código inscrito ${code} no existe en el plan ${plan.id}. ` +
+              `Se encontró el equivalente ${firstRejected.code} por título, pero ${firstRejected.chk.reason}`
+          }));
+          continue;
+        }
+        if (exclCat) { incMap_(excludedCount, exclCat); continue; }
+        noPlan.push(noPlanRow_(en, carrera, plan.id, 'Código no existe en su plan y no se encontró equivalente (homologación ni título)'));
         continue;
       }
 
-      const reqEqRaw = asText_(planCatalog.codeToReq.get(eq.code)).trim();
-      const nrcInfo = findEquivalentNrc_(en.nrc, eq.code, ctx.nrcIndex);
+      const reqEqRaw = asText_(planCatalog.codeToReq.get(eqCode)).trim();
+      const nrcInfo = findEquivalentNrc_(en.nrc, eqCode, ctx.nrcIndex);
+      const eqTitle = planCatalog.codeToTitle.get(eqCode) || en.title;
 
       if (!reqEqRaw) {
-        // Sin requisitos: el único problema es el código.
         const c = Object.assign({}, base, {
           issue: 'CODIGO_PLAN_INCORRECTO',
-          codEsperado: eq.code,
-          titEsperado: planCatalog.codeToTitle.get(eq.code) || en.title,
+          codEsperado: eqCode, titEsperado: eqTitle,
           nrcCorrecto: nrcInfo.nrc || nrcInfo.status,
-          detalle: `Se inscribió en ${code}; su plan ${plan.id} usa ${eq.code} (sin requisitos en catálogo).`
+          detalle: `Se inscribió en ${code}; su plan ${plan.id} usa ${eqCode} (equivalente por ${eqSource}; sin requisitos en catálogo).`
         });
         pushCase(c);
         nrcRows.push(nrcRow_(c, nrcInfo));
@@ -1008,7 +1381,7 @@ function analyze_(ctx) {
       }
 
       const ev = evaluatePrereqs_({
-        courseCode: eq.code, reqRaw: reqEqRaw, student,
+        courseCode: eqCode, reqRaw: reqEqRaw, student,
         mainCatalog: planCatalog, fallbackCatalogs: otherCatalogs,
         courseEquivalence: ctx.courseEquivalence
       });
@@ -1016,11 +1389,10 @@ function analyze_(ctx) {
       if (ev.cumple) {
         const c = Object.assign({}, base, {
           issue: 'CODIGO_PLAN_INCORRECTO',
-          codEsperado: eq.code,
-          titEsperado: planCatalog.codeToTitle.get(eq.code) || en.title,
+          codEsperado: eqCode, titEsperado: eqTitle,
           nrcCorrecto: nrcInfo.nrc || nrcInfo.status,
           reqAlumno: reqEqRaw,
-          detalle: buildCodigoIncorrectoCumpleMsg_(eq.code, plan.id, code, ev.equivalenceNotes),
+          detalle: buildCodigoIncorrectoCumpleMsg_(eqCode, plan.id, code, ev.equivalenceNotes) + ` (equivalente por ${eqSource})`,
           notas: ev.equivalenceNotes.join(' | ')
         });
         pushCase(c);
@@ -1030,10 +1402,10 @@ function analyze_(ctx) {
 
       const c = Object.assign({}, base, {
         issue: 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS',
-        codEsperado: eq.code,
-        titEsperado: planCatalog.codeToTitle.get(eq.code) || en.title,
+        codEsperado: eqCode, titEsperado: eqTitle,
+        nrcCorrecto: nrcInfo.nrc || nrcInfo.status,
         reqAlumno: reqEqRaw,
-        detalle: `Su plan sugiere ${eq.code} pero se inscribió en ${code}. Faltan requisitos para ${eq.code}: ${ev.detalle}`,
+        detalle: `Su plan sugiere ${eqCode} pero se inscribió en ${code}. Faltan requisitos para ${eqCode}: ${ev.detalle}`,
         infoVerano: buildVeranoInfo_(ev.missingByAlt, student.verano),
         faltantes: extractMissingCodes_(ev.missingByAlt).join(', '),
         notas: ev.equivalenceNotes.join(' | ')
@@ -1053,6 +1425,26 @@ function analyze_(ctx) {
       continue;
     }
 
+    /* ---- Curso de mención: validar contra la mención del alumno ---- */
+    if (mencion) {
+      const mChk = courseMencionCheck_(planCatalog, code, carrera, mencion, ctx.menciones);
+      if (!mChk.allowed) {
+        const elecCode = findElectiveByTitle_(en.title, plan, carrera, mencion, ctx);
+        if (elecCode) {
+          const e = ctx.electivos.byCode.get(elecCode);
+          pushCodigoIncorrecto(elecCode, e ? e.title : '',
+            `${code} es un curso de la mención ${mChk.mencionCurso}; para la mención ${mencion} se dicta como electivo ${elecCode}.`,
+            { elecPool: 'SI' });
+        } else {
+          pushCase(Object.assign({}, base, {
+            issue: 'CURSO_DE_OTRA_MENCION',
+            detalle: `${code} es un curso de la mención ${mChk.mencionCurso} y el alumno es de la mención ${mencion}; no se encontró un electivo equivalente permitido para su mención.`
+          }));
+        }
+        continue;
+      }
+    }
+
     /* ---- Caso normal: requisitos ---- */
     const reqRaw = asText_(planCatalog.codeToReq.get(code)).trim();
     if (!reqRaw) continue;
@@ -1068,27 +1460,36 @@ function analyze_(ctx) {
       continue;
     }
 
-    // Cursos flexibles: se acepta si cumple los requisitos de algún otro plan.
+    // Lista flexible
     let reqAltRaw = '';
     let evAlt = null;
     if (inFlex) {
-      for (const altCat of otherCatalogs) {
-        const look = getAltPlanRequisitos_(code, en.title, altCat);
-        const raw = asText_(look.reqRaw).trim();
-        if (!raw) continue;
-        const e = evaluatePrereqs_({
-          courseCode: look.altCodeForDisplay || code, reqRaw: raw, student,
-          mainCatalog: altCat, fallbackCatalogs: planCatalogs.filter(c => c !== altCat),
-          courseEquivalence: ctx.courseEquivalence
-        });
-        if (!reqAltRaw) { reqAltRaw = raw; evAlt = e; }
-        if (e.cumple) { evAlt = e; reqAltRaw = raw; break; }
-      }
-      if (evAlt && evAlt.cumple) {
-        if (evAlt.extraSources.length) cappValidated.push(cappRow_(en, carrera, plan, code, evAlt.extraSources));
+      const flexRes = evaluateFlex_(code, en.title, student, planCatalog, otherCatalogs, ctx);
+      reqAltRaw = flexRes.reqRaw;
+      evAlt = flexRes.ev;
+      if (flexRes.ok) {
+        if (evAlt && evAlt.extraSources.length) cappValidated.push(cappRow_(en, carrera, plan, code, evAlt.extraSources));
+        if (general.reportarFlexibles) {
+          pushCase(Object.assign({}, base, {
+            issue: 'CUMPLE_POR_FLEXIBILIDAD',
+            reqAlumno: reqRaw,
+            reqAlterno: reqAltRaw,
+            detalle: `No cumple los requisitos de su plan (${ev.detalle}), pero cumple ${flexRes.how}. ` +
+              'Requiere solicitud del alumno (carta por Banner) y autorización de la Facultad.',
+            faltantes: extractMissingCodes_(ev.missingByAlt).join(', '),
+            notas: ev.equivalenceNotes.join(' | ')
+          }));
+        }
         continue;
       }
     }
+
+    // Requisitos que se están cursando en verano
+    const evV = evaluatePrereqs_({
+      courseCode: code, reqRaw, student: studentV,
+      mainCatalog: planCatalog, fallbackCatalogs: otherCatalogs,
+      courseEquivalence: ctx.courseEquivalence
+    });
 
     const infoVerano = combineInfo_(
       buildVeranoInfo_(ev.missingByAlt, student.verano),
@@ -1097,11 +1498,11 @@ function analyze_(ctx) {
     );
 
     pushCase(Object.assign({}, base, {
-      issue: 'REQUISITOS_FALTANTES',
+      issue: evV.cumple ? 'REQUISITO_EN_VERANO' : 'REQUISITOS_FALTANTES',
       reqAlumno: reqRaw,
       reqAlterno: reqAltRaw,
       detalle: evAlt
-        ? `Plan alumno: ${ev.detalle} ; Plan alterno: ${evAlt.detalle}`
+        ? `Plan alumno: ${ev.detalle} ; Flexibilidad: ${evAlt.detalle}`
         : `Plan alumno: ${ev.detalle}`,
       infoVerano,
       faltantes: extractMissingCodes_(ev.missingByAlt).join(', '),
@@ -1111,9 +1512,22 @@ function analyze_(ctx) {
 
   // Mensaje al estudiante
   for (const c of cases) {
-    c.mensaje = (c.issue === 'REQUISITOS_FALTANTES' || c.issue === 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS')
-      ? buildStudentMissingPrereqsMessage_(c, ctx.general)
-      : '';
+    c.mensaje = ISSUES_WITH_MESSAGE.has(c.issue) ? buildStudentMissingPrereqsMessage_(c, ctx.general) : '';
+  }
+
+  // Alumnos con mención esperada pero sin dato en UG101
+  if (useMencion) {
+    let sinMencion = 0;
+    for (const rut of ctx.ramos.codesByRut.keys()) {
+      const car = (ctx.carreraByRut.get(rut) || '').toUpperCase();
+      if (ctx.menciones.byCarrera.has(car) && !ctx.mencionByRut.has(rut)) sinMencion++;
+    }
+    if (sinMencion) {
+      alerts.push(['ALUMNOS SIN MENCION', sinMencion,
+        'Alumnos inscritos de carreras con mención sin mención reconocida en UG101: sus cursos de mención y electivos no se validan por mención.']);
+    }
+  } else if (general.validarMencion && !ctx.hasAlumnos) {
+    alerts.push(['MENCION NO VALIDADA', SH.R_VIGENTES, 'No hay UG101: no se validan cursos de mención ni electivos por mención.']);
   }
 
   return { cases, noPlan, nrcRows, cappValidated, excludedCount, alerts };
@@ -1141,6 +1555,63 @@ function classifyUnknownCode_(code, general) {
       : 'CODIGO DE INGENIERIA NO PRESENTE EN CATALOGOS';
   }
   return `Prefijo ${prefix} sin clasificar (agregar a ${SH.CFG_EXCL} si corresponde)`;
+}
+
+/* =========================
+   HOMOLOGACIONES / BÚSQUEDA DEL CÓDIGO ESPERADO
+========================= */
+/** Curso de su plan homologado con el código inscrito (permitido para su carrera y mención). */
+function findHomologatedInPlan_(code, title, planCatalog, carrera, plan, mencion, ctx) {
+  const hom = ctx.homolog.index.get(code);
+  if (!hom || !hom.size) return '';
+  const cands = Array.from(hom).filter(c => planCatalog.codeToReq.has(c));
+  if (!cands.length) return '';
+  const ok = cands.filter(c =>
+    courseAllowedForCarrera_(planCatalog, c, carrera, plan).allowed &&
+    (!mencion || courseMencionCheck_(planCatalog, c, carrera, mencion, ctx.menciones).allowed));
+  const pool = ok.length ? ok : [];
+  if (!pool.length) return '';
+  return pickByTitle_(pool, title, planCatalog.codeToTitle);
+}
+
+/** Electivo permitido al alumno homologado con el código inscrito (o con el mismo título). */
+function findHomologatedElective_(code, title, plan, carrera, mencion, ctx) {
+  const hom = ctx.homolog.index.get(code) || new Set();
+  for (const c of hom) {
+    const e = ctx.electivos.byCode.get(c);
+    if (e && electiveCheck_(e, plan, carrera, mencion, ctx.plans).allowed) return c;
+  }
+  return findElectiveByTitle_(title, plan, carrera, mencion, ctx);
+}
+
+function findElectiveByTitle_(title, plan, carrera, mencion, ctx) {
+  const codes = ctx.electivos.byTitle.get(normalizeTitle_(title)) || [];
+  for (const c of codes) {
+    if (electiveCheck_(ctx.electivos.byCode.get(c), plan, carrera, mencion, ctx.plans).allowed) return c;
+  }
+  return '';
+}
+
+/** Curso del plan del alumno con el mismo título, permitido para su carrera y mención. */
+function findPlanCourseByTitle_(title, planCatalog, carrera, plan, mencion, ctx) {
+  for (const c of findEquivalentCandidatesInPlanByTitle_(title, planCatalog)) {
+    if (!courseAllowedForCarrera_(planCatalog, c, carrera, plan).allowed) continue;
+    if (mencion && !courseMencionCheck_(planCatalog, c, carrera, mencion, ctx.menciones).allowed) continue;
+    return c;
+  }
+  return '';
+}
+
+function pickByTitle_(codes, title, codeToTitle) {
+  if (codes.length === 1) return codes[0];
+  const t = normalizeTitle_(title);
+  let best = codes[0];
+  let bestScore = -1;
+  for (const c of codes) {
+    const s = levenshteinSimilarity_(t, normalizeTitle_(codeToTitle.get(c)));
+    if (s > bestScore) { bestScore = s; best = c; }
+  }
+  return best;
 }
 
 /* =========================
@@ -1188,8 +1659,9 @@ function buildNaturalMissingPrereqsExplanation_(detailRaw) {
   detail = detail.replace(
     /^Su plan sugiere\s+\S+\s+pero se inscribió en\s+\S+\.\s*Faltan requisitos para\s+\S+:\s*/i, ''
   );
+  detail = detail.replace(/^Electivo:\s*/i, '');
 
-  const planAlumnoMatch = detail.match(/Plan alumno:\s*([\s\S]*?)(?:\s*;\s*Plan alterno:|$)/i);
+  const planAlumnoMatch = detail.match(/Plan alumno:\s*([\s\S]*?)(?:\s*;\s*(?:Plan alterno|Flexibilidad):|$)/i);
   if (planAlumnoMatch) detail = planAlumnoMatch[1].trim();
 
   const reasons = [];
@@ -1369,8 +1841,10 @@ function normalizeNrcKey_(v) {
 
 /* =========================
    ELECTIVOS
+   Columnas: CODIGO, TITULO, PE, ESPECIALIDAD y, opcionales, MENCION y
+   REQUISITO. Cada fila es una combinación carrera / plan / mención.
 ========================= */
-function buildElectivosIndex_(sheet) {
+function buildElectivosIndex_(sheet, menciones) {
   const data = sheet.getDataRange().getValues();
   if (data.length < 2) throw new Error(`No hay datos en "${sheet.getName()}"`);
 
@@ -1379,25 +1853,87 @@ function buildElectivosIndex_(sheet) {
   const cTit = mustCol_(h, 'TITULO');
   const cPe = mustColOneOf_(h, ['PE']);
   const cEsp = mustColOneOf_(h, ['ESPECIALIDAD']);
+  let cMen = findColOneOf_(h, ['MENCION', 'MENCIÓN']);
+  if (cMen === null) {
+    for (const [k, i] of h.entries()) if (normalizeTitle_(k).startsWith('MENCION')) { cMen = i; break; }
+  }
+  const cReq = findColOneOf_(h, ['REQUISITO', 'REQUISITOS']);
 
   const byCode = new Map();
+  const byTitle = new Map();
   for (let i = 1; i < data.length; i++) {
     const row = data[i];
     const code = cleanCode_(row[cCod]);
     if (!code) continue;
     const title = asText_(row[cTit]).trim();
-    const pe = parsePeTokens_(row[cPe]);
     const esp = parseListSet_(row[cEsp]);
+    const menc = new Set();
+    if (cMen !== null) {
+      for (const part of splitList_(asText_(row[cMen]))) {
+        const p = part.trim().toUpperCase();
+        if (!p) continue;
+        // Acepta el código de mención (GOP) o un nombre registrado en MENCIONES
+        let resolved = p;
+        for (const car of esp) {
+          const r = resolveMencion_(menciones, car, p);
+          if (r) { resolved = r; break; }
+        }
+        menc.add(resolved);
+      }
+    }
+    const r = {
+      title,
+      pe: parsePeTokens_(row[cPe]),
+      esp,
+      menc,
+      req: cReq === null ? '' : asText_(row[cReq]).trim()
+    };
 
-    const prev = byCode.get(code);
-    if (!prev) byCode.set(code, { title, pe, especialidades: esp });
-    else {
-      prev.title = prev.title || title;
-      for (const x of pe) prev.pe.add(x);
-      for (const x of esp) prev.especialidades.add(x);
+    let e = byCode.get(code);
+    if (!e) { e = { title, rows: [], pe: new Set(), especialidades: new Set() }; byCode.set(code, e); }
+    e.title = e.title || title;
+    e.rows.push(r);
+    for (const x of r.pe) e.pe.add(x);
+    for (const x of r.esp) e.especialidades.add(x);
+
+    const tn = normalizeTitle_(title);
+    if (tn) {
+      const arr = byTitle.get(tn) || [];
+      if (!arr.includes(code)) arr.push(code);
+      byTitle.set(tn, arr);
     }
   }
-  return { byCode };
+  return { byCode, byTitle };
+}
+
+/**
+ * ¿El electivo está permitido para el alumno? Basta una fila que coincida
+ * en carrera (ESPECIALIDAD), plan (PE) y mención (si la fila la indica y
+ * se conoce la mención del alumno).
+ */
+function electiveCheck_(elec, plan, carrera, mencion, plans) {
+  if (!elec) return { allowed: false, espOk: false, reason: 'no está en ELECTIVOS', row: null };
+  const car = asText_(carrera).trim().toUpperCase();
+  let espOk = false, peOk = false, mencOk = false;
+  for (const r of elec.rows) {
+    const e = !r.esp.size || (!!car && r.esp.has(car));
+    const p = electivePeAllows_(r.pe, plan, plans);
+    const m = !r.menc.size || !mencion || r.menc.has(mencion);
+    if (e) espOk = true;
+    if (e && p) peOk = true;
+    if (e && p && m) mencOk = true;
+    if (e && p && m) return { allowed: true, espOk: true, reason: '', row: r };
+  }
+  let reason;
+  if (!espOk) reason = `ESPECIALIDAD=${Array.from(elec.especialidades).join(',') || '(TODAS)'} no incluye CARRERA=${car || '(VACIO)'}`;
+  else if (!peOk) reason = `PE=${Array.from(elec.pe).join(',')} no permite el plan ${plan.id}`;
+  else {
+    const mens = unique_(elec.rows
+      .filter(r => (!r.esp.size || r.esp.has(car)) && electivePeAllows_(r.pe, plan, plans))
+      .flatMap(r => Array.from(r.menc)));
+    reason = `para el plan ${plan.id} solo está abierto a la(s) mención(es) ${mens.join(', ')} y el alumno es de ${mencion}`;
+  }
+  return { allowed: false, espOk, reason, row: null };
 }
 
 /**
@@ -1408,7 +1944,7 @@ function buildElectivosIndex_(sheet) {
 function parsePeTokens_(v) {
   const out = new Set();
   for (const raw of splitList_(asText_(v))) {
-    const s = raw.trim().toUpperCase();
+    const s = raw.trim().toUpperCase().replace(/\s+/g, '');
     if (!s) continue;
     if (s === 'AMBOS' || s === 'TODOS') out.add('BOTH');
     else out.add(s);
@@ -1438,18 +1974,188 @@ function electivePeAllows_(peSet, plan, plans) {
   return tokens.has(plan.id.toUpperCase()) || (plan.familia && tokens.has(plan.familia));
 }
 
-function electiveEspecialidadAllows_(espSet, carrera) {
-  if (!espSet || espSet.size === 0) return true;
-  const c = asText_(carrera).trim().toUpperCase();
-  return !!c && espSet.has(c);
+/**
+ * Requisitos de electivos, formato del documento de electivos:
+ *   MICROECONOMIA (ICI3204) "Y" FINANZAS II (ICI4230) "O" INSTRUMENTOS FINANCIEROS (ICI5102)
+ *   FINANZAS I (ICI4120) "O" FINANZAS (ICI4103) CONCURRENCIA FINANZAS II (ICI4230)
+ * Cada ítem = título + códigos entre paréntesis (cualquiera sirve).
+ * "O" une más fuerte que "Y"; sin conector (o con CONCURRENCIA) = "Y".
+ * CONCURRENTE / CONCURRENCIA: el ítem se acepta también si está inscrito.
+ */
+const ELECTIVE_PARSE_CACHE_ = new Map();
+function parseElectiveReq_(raw) {
+  const s0 = asText_(raw).replace(/[“”]/g, '"').trim();
+  if (ELECTIVE_PARSE_CACHE_.has(s0)) return ELECTIVE_PARSE_CACHE_.get(s0);
+
+  let sct = null;
+  const reS = /(\d+)\s*SCT/ig;
+  let m;
+  while ((m = reS.exec(s0)) !== null) sct = Math.max(sct || 0, parseInt(m[1], 10));
+
+  const clauses = [];
+  let current = null;
+  let pos = 0;
+  const reG = /\(([^()]*)\)/g;
+  while ((m = reG.exec(s0)) !== null) {
+    const codes = extractCodes_(m[1]);
+    const before = s0.slice(pos, m.index);
+    pos = reG.lastIndex;
+    if (!codes.length) continue;
+    const up = before.toUpperCase();
+    const isOr = /"\s*O\s*"/.test(up) || /^\s*O\s+/.test(up);
+    const concurrent = /CONCURREN/.test(up);
+    const title = before
+      .replace(/"\s*[YO]\s*"/gi, ' ')
+      .replace(/\bCONCURREN\w*/gi, ' ')
+      .replace(/^\s*[YO]\s+/i, ' ')
+      .replace(/[()]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const item = { title: title || codes.join('/'), codes, concurrent };
+    // Un "O" dentro de un ítem concurrente sigue siendo concurrente
+    if (current && isOr && current[0].concurrent) item.concurrent = true;
+    if (current && isOr) current.push(item);
+    else { current = [item]; clauses.push(current); }
+  }
+  const out = { sct, clauses };
+  ELECTIVE_PARSE_CACHE_.set(s0, out);
+  return out;
 }
 
-function buildElectivoNoPermitidoMsg_(code, elec, peOk, espOk, plan, carrera) {
-  const esp = elec.especialidades.size ? Array.from(elec.especialidades).join(',') : '(TODAS)';
-  const reasons = [];
-  if (!peOk) reasons.push(`PE=${Array.from(elec.pe).join(',')} no permite el plan ${plan.id}`);
-  if (!espOk) reasons.push(`ESPECIALIDAD=${esp} no incluye CARRERA=${carrera || '(VACIO)'}`);
-  return `Electivo ${code} encontrado en ELECTIVOS, pero NO permitido: ${reasons.join(' ; ')}`;
+function evaluateElectiveReq_(raw, student, courseEquivalence) {
+  const parsed = parseElectiveReq_(raw);
+  const issues = [];
+  const missingItems = [];
+  const extraSources = [];
+  const notes = [];
+
+  if (parsed.sct !== null && (student.sct + 1e-9) < parsed.sct) {
+    issues.push(`SCT: requiere ≥ ${parsed.sct}, tiene ${Math.floor(student.sct)}`);
+  }
+  for (const clause of parsed.clauses) {
+    let ok = false;
+    for (const it of clause) {
+      const met = isAnyCodeSatisfied_(it.codes, student, it.concurrent, courseEquivalence);
+      if (met.ok) {
+        ok = true;
+        if (met.source) extraSources.push(`${it.title} → ${met.matchedCode} aprobado en ${met.source}`);
+        if (met.matchedBy.indexOf('EQUIVALENTE') !== -1 || met.source) {
+          notes.push(`${it.title}: requisito ${it.codes.join('/')} cumplido con ${met.matchedCode}`);
+        }
+        break;
+      }
+    }
+    if (ok) continue;
+    const title = clause.map(it => it.title).join(' o ');
+    const codes = unique_(clause.flatMap(it => it.codes));
+    const conc = clause.every(it => it.concurrent);
+    const reason = conc ? 'DEBE y no inscrito concurrente (ni código equivalente)' : 'DEBE (sin código equivalente aprobado)';
+    issues.push(`${title} [${codes.join('/')}] → ${reason}`);
+    missingItems.push({ title, codes: expandEquivalentCodes_(codes, courseEquivalence), isConcurrent: conc, reason });
+  }
+  return {
+    cumple: issues.length === 0,
+    detalle: issues.join(' | '),
+    missingByAlt: [{ altIndex: 1, missingItems }],
+    equivalenceNotes: unique_(notes),
+    extraSources: unique_(extraSources)
+  };
+}
+
+/* =========================
+   LISTA FLEXIBLE
+========================= */
+function buildFlexIndex_(rows, catalogs) {
+  const titleNormSet = new Set();
+  const codeSet = new Set();
+  const minByCode = new Map();
+  const minByTitle = new Map();
+  const rowByCode = new Map();
+  const rowByTitle = new Map();
+  for (const r of rows) {
+    const tn = normalizeTitle_(r.title);
+    if (!tn) continue;
+    titleNormSet.add(tn);
+    rowByTitle.set(tn, r);
+    if (r.minimo) minByTitle.set(tn, r.minimo);
+    for (const c of resolveAnyCodesByTitle_Multi_(r.title, catalogs)) {
+      codeSet.add(c);
+      if (!rowByCode.has(c)) rowByCode.set(c, r);
+      if (r.minimo) minByCode.set(c, r.minimo);
+    }
+  }
+  return { titleNormSet, codeSet, minByCode, minByTitle, rowByCode, rowByTitle };
+}
+
+function isFlexibleCourse_(code, title, flex) {
+  if (flex.codeSet.has(cleanCode_(code))) return true;
+  const tn = normalizeTitle_(title);
+  return tn ? flex.titleNormSet.has(tn) : false;
+}
+
+/** Vacío o "cualquiera de los sets" = basta cumplir los requisitos de otro plan. */
+function isAnySetMin_(minimo) {
+  const s = normalizeTitle_(minimo);
+  return !s || s.indexOf('CUALQUIER') !== -1 || s.indexOf('AL MENOS UNO') !== -1;
+}
+
+/**
+ * Evalúa la flexibilidad (alumno que no cumple los requisitos de su plan):
+ *   1. Si la fila de LISTA_FLEXIBLE tiene REQUISITO MINIMO, se evalúa ese texto.
+ *   2. Si no (o dice "cualquiera de los sets"), se evalúan los requisitos de
+ *      los OTROS planes escritos en la propia fila (REQUISITOS PE2026,
+ *      REQUISITOS PE2027...): basta cumplir uno de ellos.
+ *   3. Si la fila no trae esas columnas, se buscan los requisitos del mismo
+ *      curso en los otros catálogos (por código, homologación o título).
+ */
+function evaluateFlex_(code, title, student, planCatalog, otherCatalogs, ctx) {
+  const minimo = ctx.flex.minByCode.get(code) || ctx.flex.minByTitle.get(normalizeTitle_(title)) || '';
+  if (minimo && !isAnySetMin_(minimo)) {
+    const ev = evaluatePrereqs_({
+      courseCode: code, reqRaw: minimo, student,
+      mainCatalog: planCatalog, fallbackCatalogs: otherCatalogs,
+      courseEquivalence: ctx.courseEquivalence
+    });
+    return { ok: ev.cumple, ev, reqRaw: `Mínimo: ${minimo}`, how: `el requisito mínimo de la lista flexible (${minimo})` };
+  }
+
+  const row = ctx.flex.rowByCode.get(code) || ctx.flex.rowByTitle.get(normalizeTitle_(title));
+  if (row && row.reqs && row.reqs.length) {
+    const own = new Set([student.plan.familia, student.plan.id.toUpperCase()]);
+    const others = row.reqs.filter(x => !own.has(x.familia));
+    let firstRow = null;
+    for (const x of others) {
+      const e = evaluatePrereqs_({
+        courseCode: code, reqRaw: x.req, student,
+        mainCatalog: planCatalog, fallbackCatalogs: otherCatalogs,
+        courseEquivalence: ctx.courseEquivalence
+      });
+      if (!firstRow) firstRow = { e, raw: `${x.familia}: ${x.req}` };
+      if (e.cumple) {
+        return { ok: true, ev: e, reqRaw: `${x.familia}: ${x.req}`, how: `los requisitos del ${x.familia} según la lista flexible (${x.req})` };
+      }
+    }
+    if (firstRow) return { ok: false, ev: firstRow.e, reqRaw: firstRow.raw, how: '' };
+  }
+
+  let first = null;
+  for (const altCat of otherCatalogs) {
+    const look = getAltPlanRequisitos_(code, title, altCat, ctx.homolog);
+    const raw = asText_(look.reqRaw).trim();
+    if (!raw) continue;
+    const e = evaluatePrereqs_({
+      courseCode: look.altCodeForDisplay || code, reqRaw: raw, student,
+      mainCatalog: altCat, fallbackCatalogs: ctx.planCatalogs.filter(c => c !== altCat),
+      courseEquivalence: ctx.courseEquivalence
+    });
+    if (!first) first = { raw, e, cat: altCat, code: look.altCodeForDisplay };
+    if (e.cumple) {
+      return { ok: true, ev: e, reqRaw: raw, how: `los requisitos de ${look.altCodeForDisplay} en ${altCat.name} (${raw})` };
+    }
+  }
+  return first
+    ? { ok: false, ev: first.e, reqRaw: first.raw, how: '' }
+    : { ok: false, ev: null, reqRaw: '', how: '' };
 }
 
 /* =========================
@@ -1607,25 +2313,34 @@ function isAnyCodeSatisfied_(codes, student, concurrent, courseEquivalence) {
   const baseCodes = unique_((codes || []).map(cleanCode_).filter(Boolean));
   const checkedCodes = expandEquivalentCodes_(baseCodes, courseEquivalence);
   const baseSet = new Set(baseCodes);
+  const by = (c, kind) => `${kind}_${baseSet.has(c) ? 'DIRECTO' : 'EQUIVALENTE'}`;
 
-  // 1) Aprobado en CUMPLIMIENTO MALLA (directo o equivalente)
+  // 1) Aprobado en el cumplimiento de malla (directo o equivalente)
   for (const c of checkedCodes) {
     if ((student.status.get(c) || '') === 'APROBADO') {
-      return { ok: true, reason: '', matchedCode: c, matchedBy: baseSet.has(c) ? 'APROBADO_DIRECTO' : 'APROBADO_EQUIVALENTE', source: '', checkedCodes };
+      return { ok: true, reason: '', matchedCode: c, matchedBy: by(c, 'APROBADO'), source: '', checkedCodes };
     }
   }
   // 2) Concurrente inscrito
   if (concurrent) {
     for (const c of checkedCodes) {
       if (student.enrolled.has(c)) {
-        return { ok: true, reason: '', matchedCode: c, matchedBy: baseSet.has(c) ? 'CONCURRENTE_DIRECTO' : 'CONCURRENTE_EQUIVALENTE', source: '', checkedCodes };
+        return { ok: true, reason: '', matchedCode: c, matchedBy: by(c, 'CONCURRENTE'), source: '', checkedCodes };
       }
     }
   }
-  // 3) Aprobado en CAPP ADICIONAL / CODIGO ALTERNATIVO (antes "Paso 2")
+  // 3) Aprobado en CAPP ADICIONAL / CODIGO ALTERNATIVO
   for (const c of checkedCodes) {
     if (student.extra.has(c)) {
-      return { ok: true, reason: '', matchedCode: c, matchedBy: baseSet.has(c) ? 'APROBADO_DIRECTO' : 'APROBADO_EQUIVALENTE', source: student.extra.get(c), checkedCodes };
+      return { ok: true, reason: '', matchedCode: c, matchedBy: by(c, 'APROBADO'), source: student.extra.get(c), checkedCodes };
+    }
+  }
+  // 4) Solo en la re-evaluación de verano: cursando el requisito en verano
+  if (student.summerAsApproved) {
+    for (const c of checkedCodes) {
+      if (student.verano.has(c)) {
+        return { ok: true, reason: '', matchedCode: c, matchedBy: by(c, 'VERANO'), source: '', checkedCodes };
+      }
     }
   }
 
@@ -1804,14 +2519,21 @@ function buildCappApprovedIndex_(data) {
    CATÁLOGOS
 ========================= */
 function buildCatalogIndex_(sheet, name) {
-  const data = sheet.getDataRange().getValues();
+  const all = sheet.getDataRange().getValues();
+  // El encabezado puede no estar en la fila 1 (ej. fila "Especialidades" encima)
+  let hr = 0;
+  for (let i = 0; i < Math.min(5, all.length); i++) {
+    const set = new Set(all[i].map(x => asText_(x).trim().toUpperCase()));
+    if (set.has('CODIGO') && set.has('TITULO')) { hr = i; break; }
+  }
+  const data = all.slice(hr);
   if (data.length < 2) throw new Error(`No hay datos en "${sheet.getName()}"`);
 
   const h = headerIndex_(data[0]);
   const cCode = mustCol_(h, 'CODIGO');
   const cTit = mustCol_(h, 'TITULO');
   const cReq = mustCol_(h, 'Requisitos');
-  const cConc = findColOneOf_(h, ['CONCENTRACION', 'CONCENTRACIÓN']);
+  const cConc = findColOneOf_(h, ['CONCENTRACION', 'CONCENTRACIÓN', 'COCENTRACIÓN', 'COCENTRACION']);
 
   const majorCols = [];
   for (let j = 0; j < data[0].length; j++) {
@@ -1823,6 +2545,7 @@ function buildCatalogIndex_(sheet, name) {
   const codeToTitle = new Map();
   const titleToCodes = new Map();
   const codeToMajorFlags = new Map();
+  const codeToMajorRaw = new Map();
   const codeToConcentracion = new Map();
 
   for (let i = 1; i < data.length; i++) {
@@ -1843,8 +2566,14 @@ function buildCatalogIndex_(sheet, name) {
     }
 
     const flags = new Map();
-    for (const mc of majorCols) flags.set(mc.major, !!asText_(data[i][mc.col]).trim());
+    const raws = new Map();
+    for (const mc of majorCols) {
+      const raw = asText_(data[i][mc.col]).replace(/ /g, ' ').trim();
+      flags.set(mc.major, !!raw);
+      raws.set(mc.major, raw);
+    }
     codeToMajorFlags.set(code, flags);
+    codeToMajorRaw.set(code, raws);
     codeToConcentracion.set(code, cConc === null ? '' : asText_(data[i][cConc]).trim());
   }
 
@@ -1861,17 +2590,17 @@ function buildCatalogIndex_(sheet, name) {
   return {
     name: name || sheet.getName(),
     codeToReq, codeToTitle, titleToCodes, keysMeta,
-    codeToMajorFlags, codeToConcentracion,
+    codeToMajorFlags, codeToMajorRaw, codeToConcentracion,
     bestCache: new Map()
   };
 }
 
 /**
- * Equivalencia académica: códigos con el mismo título normalizado en
- * cualquier catálogo cargado + pares explícitos de la hoja EQUIVALENCIAS.
- * NO determina si el código inscrito es el correcto para el plan.
+ * Equivalencia académica (para acreditar requisitos): códigos con el mismo
+ * título normalizado en cualquier catálogo cargado + pares de la hoja
+ * EQUIVALENCIAS + (opcional) homologaciones.
  */
-function buildCourseEquivalenceIndex_(catalogIndexes, explicitPairs) {
+function buildCourseEquivalenceIndex_(catalogIndexes, explicitPairs, homologIndex, noEq) {
   const codeToEquivalentCodes = new Map();
   const addAll = (codes) => {
     for (const c of codes) {
@@ -1891,6 +2620,15 @@ function buildCourseEquivalenceIndex_(catalogIndexes, explicitPairs) {
   }
   for (const s of byTitle.values()) addAll(Array.from(s));
   for (const [a, b] of (explicitPairs || [])) addAll([a, b]);
+  if (homologIndex) {
+    for (const [a, set] of homologIndex.entries()) for (const b of set) addAll([a, b]);
+  }
+  // Pares declarados como NO equivalentes (aunque compartan título o fila)
+  if (noEq && noEq.size) {
+    for (const [a, set] of codeToEquivalentCodes.entries()) {
+      for (const b of Array.from(set)) if (noEq.has(`${a}|${b}`)) set.delete(b);
+    }
+  }
 
   return { codeToEquivalentCodes };
 }
@@ -1944,10 +2682,20 @@ function resolveAnyCodesByTitle_Multi_(title, catalogs) {
   return Array.from(out);
 }
 
-function getAltPlanRequisitos_(enrolledCode, enrolledTitle, altCatalog) {
+/** Requisitos del mismo curso en otro catálogo: por código, homologación o título. */
+function getAltPlanRequisitos_(enrolledCode, enrolledTitle, altCatalog, homolog) {
   const code = cleanCode_(enrolledCode);
   let reqRaw = asText_(altCatalog.codeToReq.get(code)).trim();
-  if (reqRaw) return { reqRaw, altCodeForDisplay: code };
+  if (altCatalog.codeToReq.has(code)) return { reqRaw, altCodeForDisplay: code };
+
+  const hom = homolog && homolog.index.get(code);
+  if (hom) {
+    for (const c of hom) {
+      if (altCatalog.codeToReq.has(c)) {
+        return { reqRaw: asText_(altCatalog.codeToReq.get(c)).trim(), altCodeForDisplay: c };
+      }
+    }
+  }
 
   const tNorm = normalizeTitle_(enrolledTitle);
   if (!tNorm) return { reqRaw: '', altCodeForDisplay: '' };
@@ -1976,27 +2724,7 @@ function findEquivalentCandidatesInPlanByTitle_(title, catalog) {
 }
 
 /* =========================
-   LISTA FLEXIBLE
-========================= */
-function buildFlexIndex_(titles, catalogs) {
-  const titleNormSet = new Set();
-  const codeSet = new Set();
-  for (const t of titles) {
-    const tn = normalizeTitle_(t);
-    if (tn) titleNormSet.add(tn);
-    for (const c of resolveAnyCodesByTitle_Multi_(t, catalogs)) codeSet.add(c);
-  }
-  return { titleNormSet, codeSet };
-}
-
-function isFlexibleCourse_(code, title, flex) {
-  if (flex.codeSet.has(cleanCode_(code))) return true;
-  const tn = normalizeTitle_(title);
-  return tn ? flex.titleNormSet.has(tn) : false;
-}
-
-/* =========================
-   PLAN / MAJOR
+   PLAN / MAJOR / MENCIÓN
 ========================= */
 function courseAllowedForCarrera_(catalog, code, carrera, plan) {
   const c = cleanCode_(code);
@@ -2020,6 +2748,25 @@ function courseAllowedForCarrera_(catalog, code, carrera, plan) {
     reason: `Curso ${c} no pertenece al plan de la carrera ${carrera} ` +
       `(columna ${major} vacía en ${catalog.name}${plan.permiteCt ? ' y sin Concentración/CT' : ''}).`
   };
+}
+
+/**
+ * Cursos de mención: el semestre en la columna de la major lleva una letra
+ * (ej. "10f") que corresponde al IDENTIFICADOR de la hoja MENCIONES.
+ */
+function courseMencionCheck_(catalog, code, carrera, mencion, menciones) {
+  const car = asText_(carrera).trim().toUpperCase();
+  const e = menciones.byCarrera.get(car);
+  if (!e || !mencion) return { allowed: true, mencionCurso: '' };
+  const major = CARRERA_TO_MAJOR[car] || car;
+  const raws = catalog.codeToMajorRaw && catalog.codeToMajorRaw.get(cleanCode_(code));
+  const raw = raws ? asText_(raws.get(major)) : '';
+  const m = raw.match(/^\d+\s*([a-zA-Z]+)$/);
+  if (!m) return { allowed: true, mencionCurso: '' };
+  const id = m[1].toLowerCase();
+  if (!e.ids.has(id)) return { allowed: true, mencionCurso: '' };   // ej. "hi" (honors): no es mención
+  const mencionCurso = e.ids.get(id);
+  return { allowed: mencionCurso === mencion, mencionCurso };
 }
 
 /* =========================
@@ -2085,7 +2832,7 @@ function applyTracking_(ss, ctx, result) {
     const h = headerIndex_(hdr);
     const cId = findColOneOf_(h, ['CASO_ID']);
     const cRut = findColOneOf_(h, ['RUT']);
-    const cNrc = findColOneOf_(h, ['NRC']);
+    const cNrc = findColOneOf_(h, ['NRC INSCRITO', 'NRC']);
     const cCod = findColOneOf_(h, ['CODIGO INSCRITO']);
 
     for (let i = 1; i < data.length; i++) {
@@ -2291,19 +3038,12 @@ function compareSnapshots_(ss, ctx) {
 function writeMainOutput_(ss, result, tracking) {
   const header = ['RUT'].concat(tracking.manualCols, MAIN_HEADERS_GENERATED);
 
-  const issueOrder = {
-    REQUISITOS_FALTANTES: 1,
-    CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS: 2,
-    CODIGO_PLAN_INCORRECTO: 3,
-    CURSO_NO_PERTENECE_A_SU_PLAN: 4,
-    ELECTIVO_NO_PERMITIDO: 5
-  };
   const cases = result.cases.slice().sort((a, b) => {
     const ta = tracking.perCase.get(a.id).seguimiento.startsWith('PERSISTE') ? 1 : 0;
     const tb = tracking.perCase.get(b.id).seguimiento.startsWith('PERSISTE') ? 1 : 0;
     if (ta !== tb) return ta - tb;   // nuevos y reabiertos primero
-    const ia = issueOrder[a.issue] || 9;
-    const ib = issueOrder[b.issue] || 9;
+    const ia = ISSUE_ORDER[a.issue] || 9;
+    const ib = ISSUE_ORDER[b.issue] || 9;
     if (ia !== ib) return ia - ib;
     return a.rut.localeCompare(b.rut);
   });
@@ -2314,11 +3054,12 @@ function writeMainOutput_(ss, result, tracking) {
       .concat(tracking.manualCols.map(m => t.manual[m]))
       .concat([
         t.seguimiento, t.primera,
-        c.carrera, c.catalogo, c.plan, c.nrc, c.nrcCorrecto,
-        c.codigo, c.titulo, c.issue, c.codEsperado, c.titEsperado,
-        c.elecPool, c.elecPe, c.elecEspOk, c.flex, c.sct,
-        c.reqAlumno, c.reqAlterno, c.detalle, c.mensaje,
-        c.infoVerano, c.faltantes, c.notas, c.id
+        c.carrera, c.mencion, c.catalogo, c.plan, c.nrc, c.nrcCorrecto,
+        c.codigo, c.titulo, c.issue, c.codEsperado,
+        c.flex, c.sct,
+        c.reqAlumno, c.reqAlterno,
+        c.detalle, c.infoVerano, c.faltantes,
+        c.id, c.mensaje
       ]);
   });
 
@@ -2392,12 +3133,12 @@ function writeSctControlOutput_(ss, ctx) {
   writeTable_(ss, SH.OUT_SCT, ['RUT', 'CARRERA', 'SCT SUMA SIMPLE (ANTES)', 'SCT CORREGIDO', 'DIFERENCIA'], rows);
 }
 
-function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs) {
+function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos) {
   const rows = [];
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS');
+  add('AUDITORÍA TOMA DE RAMOS (v4)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -2407,10 +3148,25 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs) {
 
   add('PERIODO Y FUENTES');
   add('Período revisado', ctx.period);
-  add('Información de verano', ctx.summerPeriod
-    ? `Requerida (primer semestre): verano ${ctx.summerPeriod}, ${ctx.verano.rows.length} inscripciones`
-    : 'No aplica (el período no termina en 10)');
-  add('REPORTE', 'HOJA USADA', 'INFORMACIÓN OBTENIDA AL', 'FILAS');
+  if (ctx.summerPeriod) {
+    let conVerano = 0, conInscripcion = 0;
+    for (const rut of ctx.verano.codesByRut.keys()) {
+      conVerano++;
+      if (ctx.ramos.codesByRut.has(rut)) conInscripcion++;
+    }
+    add('Información de verano',
+      `Verano ${ctx.summerPeriod}: ${ctx.verano.rows.length} inscripciones de ${conVerano} alumnos ` +
+      `(${conInscripcion} con inscripción en ${ctx.period}). Se usa para INFO VERANO y para REQUISITO_EN_VERANO.`);
+  } else {
+    add('Información de verano', 'No aplica (el período no termina en 10)');
+  }
+  add('Mención de los alumnos', ctx.hasAlumnos
+    ? `${ctx.mencionByRut.size} alumnos con mención reconocida (UG101 + MENCIONES)`
+    : 'Sin UG101: no se valida mención');
+  add('Hojas de homologación', ctx.homolog.sheets.length
+    ? `${ctx.homolog.sheets.join(', ')} (${ctx.homolog.index.size} códigos; ${ctx.noEqCount} pares no equivalentes excluidos)`
+    : '(ninguna)');
+  add('REPORTE', 'HOJA USADA', 'FECHA / ORIGEN', 'FILAS');
   for (const s of ctx.sources) add(...s);
   blank();
 
@@ -2447,6 +3203,27 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs) {
   for (const [k, v] of sortedEntries_(byMotivo)) add(k, v);
   blank();
 
+  add('CUPOS CRITICOS (hoja CUPOS CRITICOS POR NRC)');
+  if (!cupos || !cupos.available) {
+    add('Sin datos', cupos ? cupos.reason : 'No se ejecutó el análisis');
+  } else {
+    add('Umbral de ocupación', `${Math.round(ctx.general.umbralCupos * 100)}%`);
+    add('NRC críticos hoy', cupos.stats.criticos);
+    add('  · lista cruzada completa crítica', cupos.stats.lcCompleta);
+    add('  · solo el NRC (la lista cruzada tiene cupos)', cupos.stats.soloNrc);
+    add('  · NRC sin lista cruzada', cupos.stats.sinLc);
+    add('Inscritos considerados', 'Alumnos del UG307 por NRC (los cupos vienen del UG201)');
+    add('Se resuelven al corregir códigos y requisitos', cupos.stats.resueltos);
+    add('Mejoran sin dejar de ser críticos', cupos.stats.mejoran);
+    add('Pasarían a ser críticos tras las correcciones', cupos.stats.nuevos);
+    add('Cursos completos críticos (LC completa o NRC sin LC)', cupos.stats.cursosCriticos);
+    add('  · con sección paralela y alternativa con cupos', cupos.stats.conAmbas);
+    add('  · solo con sección paralela con cupos (mismo horario)', cupos.stats.conParalela);
+    add('  · solo con sección alternativa con cupos (otro horario o curso equivalente)', cupos.stats.conAlternativa);
+    add('  · sin alternativa de curso disponible', cupos.stats.sinAlternativa);
+  }
+  blank();
+
   add('SCT');
   add('Alumnos con SCT corregido (ver CONTROL_SCT)',
     Array.from(ctx.cum.sctRawByRut.entries()).filter(([r, v]) => Math.abs(v - (ctx.cum.sctByRut.get(r) || 0)) > 1e-9).length);
@@ -2478,6 +3255,291 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs) {
   sh.clearContents();
   sh.getRange(1, 1, values.length, width).setValues(values);
   sh.autoResizeColumns(1, width);
+}
+
+/* =========================
+   CUPOS CRÍTICOS POR NRC
+   - Ocupación NRC = inscritos / CUPOS. Los CUPOS vienen del UG201; los
+     inscritos son los alumnos de UG307 INSCRITOS en ese NRC (manda el UG307).
+   - Ocupación LC = suma de inscritos / suma de cupos de los NRC que
+     comparten la LISTA CRUZADA.
+   - Corrección de códigos: los casos CODIGO_PLAN_INCORRECTO con NRC
+     CORRECTO salen de su NRC y entran al NRC correcto; los casos
+     CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS solo salen (no cumplen los
+     requisitos del código correcto). Aparte se informa cuántos saldrían
+     por REQUISITOS_FALTANTES (mensaje de eliminación).
+   - Alcance: NRC de materias de PREFIJOS_INGENIERIA (sin EXCLUSIONES).
+========================= */
+function analyzeCupos_(ctx, result) {
+  const data = ctx.nrcData;
+  if (!data || data.length < 2) return { available: false, reason: 'UG201 sin datos' };
+  const h = headerIndex_(data[0]);
+  const c = {
+    nrc: h.get('NRC'), code: h.get('CODIGO'), lc: h.get('LISTA CRUZADA'), secc: h.get('SECC.'),
+    per: h.get('PERIODO'), cupos: h.get('CUPOS'), ins: h.get('INSCRITOS'), tit: h.get('TITULO'), hor: h.get('HORARIO')
+  };
+  const umbral = ctx.general.umbralCupos;
+
+  /* 1) Un registro por NRC */
+  const byNrc = new Map();
+  let anyCupos = false;
+  for (let i = 1; i < data.length; i++) {
+    const r = data[i];
+    const nrc = cleanNrc_(r[c.nrc]);
+    const code = cleanCode_(r[c.code]);
+    if (!nrc || !code) continue;
+    const per = cleanCatalog_(r[c.per]);
+    if (per && per !== ctx.period) continue;
+    const m = code.match(/^([A-Z]+)/);
+    if (!m || !ctx.general.prefijosIngenieria.has(m[1])) continue;
+    if (exclusionCategory_(ctx.excl, code)) continue;
+    const cup = toNumberStrict_(r[c.cupos]);
+    const ins = toNumberStrict_(r[c.ins]);
+    if (!isNaN(cup) || !isNaN(ins)) anyCupos = true;
+    let rec = byNrc.get(nrc);
+    if (!rec) {
+      rec = { nrc, code, title: asText_(r[c.tit]).trim(), secc: asText_(r[c.secc]).trim(), lc: asText_(r[c.lc]).trim(), cupos: 0, ins: 0, sched: new Set() };
+      byNrc.set(nrc, rec);
+    }
+    if (c.hor !== undefined) for (const slot of asText_(r[c.hor]).split(';')) if (slot.trim()) rec.sched.add(slot.trim());
+    if (!rec.lc) rec.lc = asText_(r[c.lc]).trim();
+    if (!isNaN(cup)) rec.cupos = Math.max(rec.cupos, cup);
+    if (!isNaN(ins)) rec.ins = Math.max(rec.ins, ins);
+  }
+  if (!anyCupos) return { available: false, reason: 'El UG201 no trae las columnas CUPOS e INSCRITOS' };
+
+  // Alumnos de la facultad por NRC según UG307 (más reciente)
+  const ug307 = new Map();
+  const seen307 = new Set();
+  for (const en of ctx.ramos.rows) {
+    const k = `${en.rut}|${en.nrc}`;
+    if (!en.nrc || seen307.has(k)) continue;
+    seen307.add(k);
+    ug307.set(en.nrc, (ug307.get(en.nrc) || 0) + 1);
+  }
+  for (const rec of byNrc.values()) {
+    rec.ins201 = rec.ins;
+    rec.ins = ug307.get(rec.nrc) || 0;
+  }
+
+  /* 2) Movimientos por la auditoría (un alumno cuenta una vez por NRC) */
+  const salen = new Map(), entran = new Map(), salenReq = new Map();
+  const seen = new Set();
+  const once = (map, nrc, rut, tag) => {
+    const k = `${tag}|${nrc}|${rut}`;
+    if (!nrc || seen.has(k)) return;
+    seen.add(k);
+    map.set(nrc, (map.get(nrc) || 0) + 1);
+  };
+  for (const cs of result.cases) {
+    const from = cleanNrc_(cs.nrc);
+    const to = /^\d+$/.test(cleanNrc_(cs.nrcCorrecto)) ? cleanNrc_(cs.nrcCorrecto) : '';
+    if (cs.issue === 'CODIGO_PLAN_INCORRECTO') {
+      if (to && to !== from) { once(salen, from, cs.rut, 'S'); once(entran, to, cs.rut, 'E'); }
+    } else if (cs.issue === 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS') {
+      once(salen, from, cs.rut, 'S');
+    } else if (cs.issue === 'REQUISITOS_FALTANTES') {
+      once(salenReq, from, cs.rut, 'R');
+    }
+  }
+
+  /* 3) Totales por lista cruzada */
+  const lcKey = rec => normalizeNrcKey_(rec.lc);
+  const byLc = new Map();
+  for (const rec of byNrc.values()) {
+    rec.out = salen.get(rec.nrc) || 0;
+    rec.inn = entran.get(rec.nrc) || 0;
+    rec.outReq = salenReq.get(rec.nrc) || 0;
+    rec.insCorr = Math.max(0, rec.ins - rec.out + rec.inn);
+    rec.insCorrReq = Math.max(0, rec.insCorr - rec.outReq);
+    const k = lcKey(rec);
+    if (!k) continue;
+    let g = byLc.get(k);
+    if (!g) { g = { lc: rec.lc, nrcs: [], cupos: 0, ins: 0, insCorr: 0, insCorrReq: 0 }; byLc.set(k, g); }
+    g.nrcs.push(rec);
+    g.cupos += rec.cupos; g.ins += rec.ins; g.insCorr += rec.insCorr; g.insCorrReq += rec.insCorrReq;
+  }
+
+  const occ = (ins, cup) => cup > 0 ? ins / cup : (ins > 0 ? Infinity : 0);
+  const isCrit = (ins, cup) => occ(ins, cup) >= umbral && (cup > 0 || ins > 0);
+  const pct = x => x === Infinity ? 'SIN CUPOS' : Math.round(x * 1000) / 1000;
+
+  /* 3b) Unidades de oferta: la LC completa o el NRC sin LC */
+  const unitKeyOf = rec => {
+    const k = lcKey(rec);
+    const g = k ? byLc.get(k) : null;
+    return g && g.nrcs.length >= 2 ? `LC:${k}` : `NRC:${rec.nrc}`;
+  };
+  const units = new Map();
+  const unitsByCode = new Map();
+  for (const rec of byNrc.values()) {
+    const uk = unitKeyOf(rec);
+    let u = units.get(uk);
+    if (!u) { u = { key: uk, lc: uk.startsWith('LC:') ? rec.lc : '', nrcs: [], codes: new Set(), cupos: 0, ins: 0, sched: new Set() }; units.set(uk, u); }
+    u.nrcs.push(rec); u.codes.add(rec.code); u.cupos += rec.cupos; u.ins += rec.ins;
+    for (const slot of rec.sched) u.sched.add(slot);
+    if (!unitsByCode.has(rec.code)) unitsByCode.set(rec.code, new Set());
+    unitsByCode.get(rec.code).add(uk);
+  }
+  const schedKey = u => Array.from(u.sched).sort().join('; ');
+  const schedText = u => {
+    // Horario legible: bloques de clase primero, sin repetir
+    const slots = Array.from(u.sched).sort((x, y) => (x.startsWith('CLAS') ? 0 : 1) - (y.startsWith('CLAS') ? 0 : 1) || x.localeCompare(y));
+    return slots.length ? slots.join(', ') : 'sin horario informado';
+  };
+  const describeUnit = (u, withSched) => {
+    const nrcs = u.nrcs.map(x => `${x.nrc} ${x.code} secc. ${x.secc || '-'}`).join(' + ');
+    return `${nrcs}${u.lc ? ` (LC ${u.lc})` : ''}: ${Math.max(0, u.cupos - u.ins)} cupos libres (${u.ins}/${u.cupos})` +
+      (withSched ? ` · horario: ${schedText(u)}` : '');
+  };
+  const alternativesFor = u => {
+    const free = x => x.cupos - x.ins > 0;
+    const byFree = (x, y) => (y.cupos - y.ins) - (x.cupos - x.ins);
+    const totalFree = list => list.reduce((acc, x) => acc + Math.max(0, x.cupos - x.ins), 0);
+    const myKey = schedKey(u);
+
+    // Otras secciones del mismo curso (mismo código)
+    const same = new Set();
+    for (const code of u.codes) for (const k of (unitsByCode.get(code) || [])) if (k !== u.key) same.add(k);
+    const sameUnits = Array.from(same).map(k => units.get(k));
+
+    // Paralelas: mismo curso y exactamente el mismo horario
+    const parallel = sameUnits.filter(x => myKey && schedKey(x) === myKey);
+    const par = parallel.filter(free).sort(byFree);
+
+    // Alternativas: mismo curso con otro horario, o curso equivalente
+    const alts = sameUnits.filter(x => !parallel.includes(x)).filter(free).sort(byFree);
+    const eqCodes = new Set(expandEquivalentCodes_(Array.from(u.codes), ctx.courseEquivalence));
+    for (const c of u.codes) eqCodes.delete(c);
+    const eqKeys = new Set();
+    for (const code of eqCodes) for (const k of (unitsByCode.get(code) || [])) if (k !== u.key && !same.has(k)) eqKeys.add(k);
+    const eqAlts = Array.from(eqKeys).map(k => units.get(k)).filter(free).sort(byFree);
+    const altList = alts.concat(eqAlts);
+
+    const cuposPar = totalFree(par);
+    const cuposAlt = totalFree(altList);
+    let tipo;
+    if (par.length && altList.length) tipo = 'SECCIÓN PARALELA Y ALTERNATIVA CON CUPOS';
+    else if (par.length) tipo = 'SECCIÓN PARALELA CON CUPOS (mismo horario)';
+    else if (altList.length) tipo = 'SECCIÓN ALTERNATIVA CON CUPOS (otro horario)';
+    else tipo = 'SIN ALTERNATIVA DE CURSO DISPONIBLE';
+
+    const partes = [];
+    if (par.length) partes.push('Paralelas: ' + par.map(x => describeUnit(x, false)).join(' | '));
+    if (altList.length) {
+      partes.push('Alternativas: ' + alts.map(x => describeUnit(x, false))
+        .concat(eqAlts.map(x => `[curso equivalente] ${describeUnit(x, false)}`)).join(' | '));
+    }
+    const detalle = partes.length
+      ? partes.join(' · ')
+      : `No hay secciones paralelas, secciones alternativas ni cursos equivalentes con cupos${sameUnits.length ? ` (hay ${sameUnits.length} otra(s) sección(es) del curso, sin cupos)` : ''}.`;
+
+    return { tipo, cuposPar, cuposAlt, total: cuposPar + cuposAlt, detalle };
+  };
+  const altCache = new Map();
+
+  /* 4) Diagnóstico */
+  const SIN_LC = 'NRC sin LC asociada';
+  const rows = [];
+  const stats = { criticos: 0, lcCompleta: 0, soloNrc: 0, sinLc: 0, resueltos: 0, mejoran: 0, nuevos: 0, cursosCriticos: 0, conAmbas: 0, conParalela: 0, conAlternativa: 0, sinAlternativa: 0 };
+  for (const rec of byNrc.values()) {
+    const g = byLc.get(lcKey(rec)) || null;
+    const lcSingle = !g || g.nrcs.length < 2;
+    const critNow = isCrit(rec.ins, rec.cupos);
+    const critCorr = isCrit(rec.insCorrReq, rec.cupos);     // tras corregir códigos y requisitos
+    const lcCritNow = g ? isCrit(g.ins, g.cupos) : false;
+    if (!critNow && !critCorr && !(lcCritNow && !lcSingle)) continue;
+
+    let diag;
+    if (critNow) {
+      stats.criticos++;
+      if (lcSingle) { diag = rec.lc ? 'NRC CRÍTICO (único NRC de su LC)' : 'NRC CRÍTICO SIN LC ASOCIADA'; stats.sinLc++; }
+      else if (lcCritNow) { diag = 'LISTA CRUZADA COMPLETA CRÍTICA'; stats.lcCompleta++; }
+      else { diag = 'SOLO ESTE NRC CRÍTICO (la LC tiene cupos)'; stats.soloNrc++; }
+      if (!critCorr) { diag += ' · SE RESUELVE TRAS CORRECCIONES'; stats.resueltos++; }
+      else if (rec.insCorrReq < rec.ins) stats.mejoran++;
+    } else if (critCorr) {
+      diag = 'PASARÍA A SER CRÍTICO TRAS LAS CORRECCIONES';
+      stats.nuevos++;
+    } else {
+      diag = 'NRC CON CUPOS EN LC CRÍTICA';
+    }
+
+    const libresOtros = !lcSingle
+      ? g.nrcs.filter(x => x !== rec).reduce((acc, x) => acc + Math.max(0, x.cupos - x.ins), 0)
+      : (rec.lc ? 0 : '-');
+
+    // Curso completo crítico (LC completa o NRC sin LC): buscar alternativas
+    const unit = units.get(unitKeyOf(rec));
+    let altTipo = 'NO APLICA (la LC tiene cupos)';
+    let altDet = '';
+    let altTotal = '', altPar = '', altAlt = '';
+    if (isCrit(unit.ins, unit.cupos)) {
+      if (!altCache.has(unit.key)) {
+        const alt = alternativesFor(unit);
+        altCache.set(unit.key, alt);
+        stats.cursosCriticos++;
+        if (alt.cuposPar > 0 && alt.cuposAlt > 0) stats.conAmbas++;
+        else if (alt.cuposPar > 0) stats.conParalela++;
+        else if (alt.cuposAlt > 0) stats.conAlternativa++;
+        else stats.sinAlternativa++;
+      }
+      altTipo = altCache.get(unit.key).tipo;
+      altDet = altCache.get(unit.key).detalle;
+      altTotal = altCache.get(unit.key).total;
+      altPar = altCache.get(unit.key).cuposPar;
+      altAlt = altCache.get(unit.key).cuposAlt;
+    } else if (!critNow) {
+      altTipo = 'NO APLICA (curso con cupos hoy)';
+    }
+
+    const lcCupos = g ? g.cupos : (rec.lc ? rec.cupos : '-');
+    const lcIns = g ? g.ins : (rec.lc ? rec.ins : '-');
+    const lcOcc = g ? pct(occ(g.ins, g.cupos)) : (rec.lc ? pct(occ(rec.ins, rec.cupos)) : '-');
+
+    rows.push({
+      sev: critNow ? (lcSingle ? 2 : lcCritNow ? 1 : 3) : critCorr ? 4 : 5,
+      occNow: occ(rec.ins, rec.cupos),
+      row: [
+        diag, rec.nrc, rec.code, rec.title, rec.secc, rec.lc || SIN_LC,
+        rec.cupos, rec.ins, lcIns,
+        pct(occ(rec.ins, rec.cupos)), lcOcc,
+        rec.insCorrReq,
+        // Ocupación del curso completo: la LC (si agrupa varios NRC) o el NRC
+        !lcSingle ? pct(occ(g.insCorrReq, g.cupos)) : pct(occ(rec.insCorrReq, rec.cupos)),
+        lcCupos, libresOtros,
+        rec.out, rec.inn,
+        altTipo, altPar, altAlt, altTotal, altDet
+      ]
+    });
+  }
+  rows.sort((x, y) => x.sev - y.sev || (y.occNow === x.occNow ? 0 : (y.occNow > x.occNow ? 1 : -1)));
+
+  return { available: true, rows: rows.map(x => x.row), stats };
+}
+
+const CUPOS_HEADERS = [
+  'DIAGNOSTICO', 'NRC', 'CODIGO', 'TITULO', 'SECC.', 'LISTA CRUZADA',
+  'CUPOS NRC', 'INSCRITOS NRC', 'INSCRITOS LC',
+  'OCUPACION NRC', 'OCUPACION LC',
+  'INSCRITOS TRAS CORREGIR CODIGOS Y REQUISITOS', 'OCUPACION TRAS CORREGIR CODIGOS Y REQUISITOS',
+  'CUPOS LC', 'CUPOS LIBRES EN OTROS NRC DE LA LC',
+  'SALEN POR CODIGO INCORRECTO', 'ENTRAN POR CODIGO INCORRECTO',
+  'ALTERNATIVA SI EL CURSO COMPLETO ESTA CRITICO',
+  'CUPOS EN SECCIONES PARALELAS', 'CUPOS EN SECCIONES ALTERNATIVAS', 'CUPOS DISPONIBLES TOTALES',
+  'DETALLE ALTERNATIVA'
+];
+
+function writeCuposOutput_(ss, ctx, cupos) {
+  const header = CUPOS_HEADERS;
+  const rows = cupos.available ? cupos.rows : [[`Sin análisis: ${cupos.reason}`]];
+  const sh = writeTable_(ss, SH.OUT_CUPOS, header, rows);
+  if (cupos.available && rows.length) {
+    for (const name of ['OCUPACION NRC', 'OCUPACION LC', 'OCUPACION TRAS CORREGIR CODIGOS Y REQUISITOS']) {
+      const col = header.indexOf(name) + 1;
+      if (col > 0) sh.getRange(2, col, rows.length, 1).setNumberFormat('0%');
+    }
+  }
 }
 
 /* =========================
@@ -2593,7 +3655,7 @@ function catalogNumber_(v) {
 }
 
 function cleanCode_(v) {
-  return asText_(v).trim().toUpperCase().replace(/\s+/g, '');
+  return asText_(v).replace(/ /g, ' ').trim().toUpperCase().replace(/\s+/g, '');
 }
 
 function cleanNrc_(v) {
