@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v14 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v15 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -24,6 +24,13 @@
  *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
  *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
  *   homologación por carrera).
+ *
+ * Novedades v15:
+ *   - Hoja BAJAS INSCRIPCIONES NRC: cursos con menos de UMBRAL_BAJA_INSCRIPCION
+ *     inscritos (10 por defecto), contados en la LC completa si agrupa varios
+ *     NRC o en el NRC único si no. Una fila por NRC, con el efecto de corregir
+ *     códigos y requisitos, las solicitudes válidas y los cupos libres en otras
+ *     secciones del mismo curso (o cursos equivalentes) para reubicar alumnos.
  *
  * Novedades v14:
  *   - Solicitudes especiales integradas a la auditoría: valida cada solicitud especial
@@ -136,6 +143,7 @@ const SH = {
   OUT_CAPP: 'VALIDADOS_CAPP_ADICIONAL',
   OUT_SCT: 'CONTROL_SCT',
   OUT_CUPOS: 'CUPOS CRITICOS POR NRC',
+  OUT_BAJAS: 'BAJAS INSCRIPCIONES NRC',
   OUT_SOL_VALID: 'SOLICITUDES_VALIDACION',
   OUT_SOL_NRC: 'SOLICITUDES_POR_NRC',
   OUT_SOL_TOPES: 'SOLICITUDES_TOPES',
@@ -191,6 +199,7 @@ DEFAULT_CFG[SH.CFG_GENERAL] = [
   ['REPORTAR_FLEXIBLES', 'SI', 'SI = los casos aceptados por LISTA_FLEXIBLE se informan como CUMPLE_POR_FLEXIBILIDAD (sin mensaje al estudiante)'],
   ['VALIDAR_MENCION', 'SI', 'SI = cursos de mención y electivos se validan contra la mención del alumno (UG101 + MENCIONES)'],
   ['UMBRAL_CUPOS_CRITICOS', '90%', 'Un NRC o una lista cruzada es crítico si inscritos / cupos >= este valor (hoja CUPOS CRITICOS POR NRC)'],
+  ['UMBRAL_BAJA_INSCRIPCION', 10, 'Un curso (la LC completa si agrupa varios NRC; si no, el NRC) tiene baja inscripción si tiene MENOS inscritos que este valor (hoja BAJAS INSCRIPCIONES NRC)'],
   ['SOL_UMBRAL_DEMANDA', 2, 'Solicitudes especiales: N° de solicitudes válidas en un NRC desde el cual se destaca con color fuerte (si además queda sobre UMBRAL_CUPOS_CRITICOS)'],
   ['SOL_UMBRAL_TOPES', 2, 'Solicitudes especiales: N° de estudiantes con solicitud válida de tope entre un mismo par de asignaturas desde el cual se destaca'],
   ['SOL_RESUELTA_POR_ASIGNATURA', 'NO', 'SI = una solicitud también se da por resuelta si el alumno está inscrito en otro NRC de la misma asignatura (otra sección o lista cruzada)'],
@@ -394,11 +403,13 @@ function ejecutarAuditoria() {
     writeSctControlOutput_(ss, ctx);
     const cupos = analyzeCupos_(ctx, result, result.solicitudes.validasPorNrc);
     writeCuposOutput_(ss, ctx, cupos);
+    const bajas = analyzeBajas_(ctx, cupos);
+    writeBajasOutput_(ss, bajas);
     completarSolicitudesConCupos_(result.solicitudes, cupos, ctx);
     writeSolicitudesOutputs_(ss, result.solicitudes);
 
     const secs = Math.round((Date.now() - t0) / 1000);
-    writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos);
+    writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos, bajas);
 
     ss.toast(
       `Casos abiertos: ${result.cases.length} · nuevos hoy: ${tracking.newToday} · ` +
@@ -462,7 +473,8 @@ function readGeneralConfig_(ss) {
     homologacionesEnRequisitos: yes('HOMOLOGACIONES_EN_REQUISITOS', 'SI'),
     reportarFlexibles: yes('REPORTAR_FLEXIBLES', 'SI'),
     validarMencion: yes('VALIDAR_MENCION', 'SI'),
-    umbralCupos: parsePercent_(get('UMBRAL_CUPOS_CRITICOS', '90%'), 0.9)
+    umbralCupos: parsePercent_(get('UMBRAL_CUPOS_CRITICOS', '90%'), 0.9),
+    umbralBajas: (() => { const n = toNumberStrict_(get('UMBRAL_BAJA_INSCRIPCION', '10')); return isNaN(n) || n <= 0 ? 10 : n; })()
   };
 }
 
@@ -3163,12 +3175,12 @@ function writeSctControlOutput_(ss, ctx) {
   writeTable_(ss, SH.OUT_SCT, ['RUT', 'CARRERA', 'SCT SUMA SIMPLE (ANTES)', 'SCT CORREGIDO', 'DIFERENCIA'], rows);
 }
 
-function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos) {
+function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos, bajas) {
   const rows = [];
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v4)');
+  add('AUDITORÍA TOMA DE RAMOS (v15)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -3254,6 +3266,22 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos)
     add('  · solo con sección paralela con cupos (mismo horario)', cupos.stats.conParalela);
     add('  · solo con sección alternativa con cupos (otro horario o curso equivalente)', cupos.stats.conAlternativa);
     add('  · sin alternativa de curso disponible', cupos.stats.sinAlternativa);
+  }
+  blank();
+
+  add('BAJAS INSCRIPCIONES (hoja BAJAS INSCRIPCIONES NRC)');
+  if (!bajas || !bajas.available) {
+    add('Sin datos', bajas ? bajas.reason : 'No se ejecutó el análisis');
+  } else {
+    add('Umbral', `menos de ${ctx.general.umbralBajas} inscritos en la LC completa o en el NRC único`);
+    add('Cursos con baja inscripción hoy', bajas.stats.cursos);
+    add('  · lista cruzada completa', bajas.stats.lc);
+    add('  · NRC único (sin LC o único NRC de su LC)', bajas.stats.nrcUnico);
+    add('  · sin inscritos', bajas.stats.sinInscritos);
+    add('NRC involucrados', bajas.stats.nrcs);
+    add('Dejan de tener baja inscripción tras corregir y sumar solicitudes válidas', bajas.stats.seResuelven);
+    add('Pasarían a baja inscripción tras corregir códigos y requisitos', bajas.stats.nuevos);
+    add('Cursos cuyos alumnos caben en otras secciones o cursos equivalentes', bajas.stats.caben);
   }
   blank();
 
@@ -3420,8 +3448,10 @@ function analyzeCupos_(ctx, result, solValidas) {
   for (const rec of byNrc.values()) {
     const uk = unitKeyOf(rec);
     let u = units.get(uk);
-    if (!u) { u = { key: uk, lc: uk.startsWith('LC:') ? rec.lc : '', nrcs: [], codes: new Set(), cupos: 0, ins: 0, sched: new Set() }; units.set(uk, u); }
+    if (!u) { u = { key: uk, lc: uk.startsWith('LC:') ? rec.lc : '', nrcs: [], codes: new Set(), cupos: 0, ins: 0, insCorrReq: 0, out: 0, inn: 0, outReq: 0, solRuts: new Set(), sched: new Set() }; units.set(uk, u); }
     u.nrcs.push(rec); u.codes.add(rec.code); u.cupos += rec.cupos; u.ins += rec.ins;
+    u.insCorrReq += rec.insCorrReq; u.out += rec.out; u.inn += rec.inn; u.outReq += rec.outReq;
+    for (const r of rec.solRuts) u.solRuts.add(r);
     for (const slot of rec.sched) u.sched.add(slot);
     if (!unitsByCode.has(rec.code)) unitsByCode.set(rec.code, new Set());
     unitsByCode.get(rec.code).add(uk);
@@ -3578,7 +3608,7 @@ function analyzeCupos_(ctx, result, solValidas) {
   }
   rows.sort((x, y) => x.sev - y.sev || (y.occNow === x.occNow ? 0 : (y.occNow > x.occNow ? 1 : -1)));
 
-  return { available: true, rows: rows.map(x => x.row), stats };
+  return { available: true, rows: rows.map(x => x.row), stats, model: { units, unitsByCode } };
 }
 
 const CUPOS_HEADERS = [
@@ -3603,6 +3633,133 @@ function writeCuposOutput_(ss, ctx, cupos) {
       const col = header.indexOf(name) + 1;
       if (col > 0) sh.getRange(2, col, rows.length, 1).setNumberFormat('0%');
     }
+  }
+}
+
+/* =========================
+   BAJAS INSCRIPCIONES NRC
+   - Curso = la LISTA CRUZADA completa si agrupa varios NRC; si no, el NRC.
+   - Baja inscripción: inscritos del curso (UG307) < UMBRAL_BAJA_INSCRIPCION.
+   - Mismo alcance y mismos inscritos que CUPOS CRITICOS POR NRC (materias de
+     PREFIJOS_INGENIERIA, sin EXCLUSIONES; inscritos según UG307).
+   - También se informa el curso tras corregir códigos y requisitos, y con las
+     solicitudes especiales válidas; se incluye un curso que pasaría a tener
+     baja inscripción solo por las correcciones.
+   - Para decidir un cierre o fusión: otras secciones del mismo código y
+     cursos equivalentes, con sus cupos libres, y si los alumnos caben.
+   - Una fila por NRC del curso.
+========================= */
+function analyzeBajas_(ctx, cupos) {
+  if (!cupos || !cupos.available || !cupos.model) {
+    return { available: false, reason: cupos && cupos.reason ? cupos.reason : 'No se ejecutó el análisis de cupos' };
+  }
+  const { units, unitsByCode } = cupos.model;
+  const umbral = ctx.general.umbralBajas;
+  const low = n => n < umbral;
+  const occ = (ins, cup) => cup > 0 ? Math.round((ins / cup) * 1000) / 1000 : (ins > 0 ? 'SIN CUPOS' : '-');
+  const free = u => Math.max(0, u.cupos - u.ins);
+  const describe = u => {
+    const nrcs = u.nrcs.map(x => `${x.nrc} ${x.code} secc. ${x.secc || '-'}`).join(' + ');
+    return `${nrcs}${u.lc ? ` (LC ${u.lc})` : ''}: ${free(u)} cupos libres (${u.ins}/${u.cupos})`;
+  };
+
+  const SIN_LC = 'NRC sin LC asociada';
+  const out = [];
+  const stats = { cursos: 0, nrcs: 0, lc: 0, nrcUnico: 0, sinInscritos: 0, seResuelven: 0, nuevos: 0, caben: 0 };
+
+  for (const u of units.values()) {
+    const insSol = u.insCorrReq + u.solRuts.size;
+    const lowNow = low(u.ins);
+    const lowCorr = low(u.insCorrReq);
+    if (!lowNow && !lowCorr) continue;
+
+    const esLc = u.key.startsWith('LC:');
+    const lcTxt = esLc ? u.lc : (u.nrcs[0].lc || '');
+    let tipo;
+    if (esLc) tipo = 'LC COMPLETA';
+    else if (lcTxt) tipo = 'NRC ÚNICO DE SU LC';
+    else tipo = 'NRC SIN LC';
+
+    let diag;
+    if (lowNow) {
+      diag = u.ins === 0 ? `SIN INSCRITOS (${tipo})` : `BAJA INSCRIPCIÓN (${tipo})`;
+      stats.cursos++;
+      if (esLc) stats.lc++; else stats.nrcUnico++;
+      if (u.ins === 0) stats.sinInscritos++;
+      if (!low(insSol)) { diag += ' · DEJA DE SER BAJA CON CORRECCIONES Y SOLICITUDES VÁLIDAS'; stats.seResuelven++; }
+      else if (u.solRuts.size > 0) diag += ` · +${u.solRuts.size} SOLICITUD(ES) VÁLIDA(S)`;
+    } else {
+      diag = `PASARÍA A BAJA INSCRIPCIÓN TRAS LAS CORRECCIONES (${tipo})`;
+      stats.nuevos++;
+    }
+
+    // Otras secciones del mismo curso y cursos equivalentes
+    const same = new Set();
+    for (const code of u.codes) for (const k of (unitsByCode.get(code) || [])) if (k !== u.key) same.add(k);
+    const eqCodes = new Set(expandEquivalentCodes_(Array.from(u.codes), ctx.courseEquivalence));
+    for (const c of u.codes) eqCodes.delete(c);
+    const eqKeys = new Set();
+    for (const code of eqCodes) for (const k of (unitsByCode.get(code) || [])) if (k !== u.key && !same.has(k)) eqKeys.add(k);
+    const byFree = (x, y) => free(y) - free(x);
+    const sameUnits = Array.from(same).map(k => units.get(k)).sort(byFree);
+    const eqUnits = Array.from(eqKeys).map(k => units.get(k)).sort(byFree);
+    const others = sameUnits.concat(eqUnits);
+    const libres = others.reduce((acc, x) => acc + free(x), 0);
+
+    let caben;
+    if (!others.length) caben = 'NO HAY OTRAS SECCIONES';
+    else if (u.ins === 0) caben = 'SIN ALUMNOS QUE REUBICAR';
+    else if (libres >= u.ins) { caben = 'SI'; stats.caben++; }
+    else caben = `NO (faltan ${u.ins - libres} cupos)`;
+
+    const partes = [];
+    if (sameUnits.length) partes.push('Mismo curso: ' + sameUnits.map(describe).join(' | '));
+    if (eqUnits.length) partes.push('Cursos equivalentes: ' + eqUnits.map(describe).join(' | '));
+    const detalle = partes.join(' · ') || 'No hay otras secciones del curso ni cursos equivalentes en el UG201.';
+
+    for (const rec of u.nrcs.slice().sort((a, b) => a.nrc.localeCompare(b.nrc))) {
+      stats.nrcs++;
+      out.push({
+        lowNow, ins: u.ins, code: rec.code, key: u.key, nrc: rec.nrc,
+        row: [
+          diag, rec.nrc, rec.code, rec.title, rec.secc, lcTxt || SIN_LC, u.nrcs.length,
+          rec.cupos, rec.ins,
+          u.cupos, u.ins, occ(u.ins, u.cupos),
+          u.out, u.inn, u.outReq, u.insCorrReq,
+          u.solRuts.size, insSol,
+          others.length, libres, caben, detalle
+        ]
+      });
+    }
+  }
+
+  out.sort((a, b) =>
+    (a.lowNow === b.lowNow ? 0 : (a.lowNow ? -1 : 1)) ||
+    a.ins - b.ins || a.code.localeCompare(b.code) || a.key.localeCompare(b.key) || a.nrc.localeCompare(b.nrc));
+
+  return { available: true, rows: out.map(x => x.row), stats };
+}
+
+const BAJAS_HEADERS = [
+  'DIAGNOSTICO', 'NRC', 'CODIGO', 'TITULO', 'SECC.', 'LISTA CRUZADA', 'NRC EN EL CURSO',
+  'CUPOS NRC', 'INSCRITOS NRC',
+  'CUPOS CURSO (LC O NRC)', 'INSCRITOS CURSO (LC O NRC)', 'OCUPACION CURSO',
+  'SALEN POR CODIGO INCORRECTO', 'ENTRAN POR CODIGO INCORRECTO', 'SALEN POR REQUISITOS FALTANTES',
+  'INSCRITOS CURSO TRAS CORREGIR CODIGOS Y REQUISITOS',
+  'SOLICITUDES VALIDAS CURSO', 'INSCRITOS CURSO CON SOLICITUDES VALIDAS',
+  'OTRAS SECCIONES O CURSOS EQUIVALENTES', 'CUPOS LIBRES EN OTRAS SECCIONES', 'ALUMNOS CABEN EN OTRAS SECCIONES',
+  'DETALLE OTRAS SECCIONES'
+];
+
+function writeBajasOutput_(ss, bajas) {
+  const header = BAJAS_HEADERS;
+  const rows = bajas.available
+    ? (bajas.rows.length ? bajas.rows : [['Sin cursos con baja inscripción']])
+    : [[`Sin análisis: ${bajas.reason}`]];
+  const sh = writeTable_(ss, SH.OUT_BAJAS, header, rows);
+  if (bajas.available && bajas.rows.length) {
+    const col = header.indexOf('OCUPACION CURSO') + 1;
+    sh.getRange(2, col, rows.length, 1).setNumberFormat('0%');
   }
 }
 
