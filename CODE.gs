@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v15 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v16 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -24,6 +24,26 @@
  *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
  *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
  *   homologación por carrera).
+ *
+ * Novedades v16:
+ *   - Lista flexible también con código incorrecto: si el alumno se inscribió
+ *     en el código de otro plan y no cumple los requisitos del curso de SU
+ *     plan, ahora se evalúa la LISTA_FLEXIBLE sobre ese curso (antes se
+ *     marcaba directo CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS). Si cumple
+ *     por flexibilidad queda como CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD
+ *     (sin mensaje de eliminación; se cambia al NRC correcto en cupos y en
+ *     solicitudes especiales). Si no cumple, el detalle incluye también la
+ *     evaluación de flexibilidad.
+ *   - Requisito en verano también con código incorrecto: si el requisito que
+ *     falta para el curso de su plan se está cursando en verano, el caso queda
+ *     como CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO (sin mensaje de
+ *     eliminación) en vez de CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS.
+ *   - Todos los casos de código incorrecto revisan ahora los requisitos del
+ *     código esperado (antes no se revisaban cuando el código se encontraba por
+ *     homologación fuera de los catálogos, por electivo homologado o por
+ *     cambio de mención a electivo; quedaban como CODIGO_PLAN_INCORRECTO aunque
+ *     faltaran requisitos). Si el esperado es un electivo se usa la columna
+ *     REQUISITO de ELECTIVOS.
  *
  * Novedades v15:
  *   - Hoja BAJAS INSCRIPCIONES NRC: cursos con menos de UMBRAL_BAJA_INSCRIPCION
@@ -272,12 +292,21 @@ const ISSUE_ORDER = {
   REQUISITOS_FALTANTES: 1,
   CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS: 2,
   CODIGO_PLAN_INCORRECTO: 3,
-  CURSO_NO_PERTENECE_A_SU_PLAN: 4,
-  CURSO_DE_OTRA_MENCION: 5,
-  ELECTIVO_NO_PERMITIDO: 6,
-  REQUISITO_EN_VERANO: 7,
-  CUMPLE_POR_FLEXIBILIDAD: 8
+  CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO: 4,
+  CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD: 5,
+  CURSO_NO_PERTENECE_A_SU_PLAN: 6,
+  CURSO_DE_OTRA_MENCION: 7,
+  ELECTIVO_NO_PERMITIDO: 8,
+  REQUISITO_EN_VERANO: 9,
+  CUMPLE_POR_FLEXIBILIDAD: 10
 };
+/* Código incorrecto pero el alumno puede quedar en el código correcto:
+   se cambia al NRC correcto (cupos, solicitudes especiales). */
+const CODIGO_INCORRECTO_FACTIBLE_ = new Set([
+  'CODIGO_PLAN_INCORRECTO',
+  'CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD',
+  'CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO'
+]);
 const ISSUES_WITH_MESSAGE = new Set(['REQUISITOS_FALTANTES', 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS']);
 
 /* =========================
@@ -1287,18 +1316,116 @@ function analyze_(ctx) {
       cases.push(c);
     };
 
-    /** Código esperado en otro curso (catálogo o electivo) + NRC correcto. */
-    const pushCodigoIncorrecto = (expected, expectedTitle, detalle, extra) => {
+    /**
+     * Código inscrito incorrecto: el alumno debe estar en `expected` (curso de su
+     * plan o electivo). Evalúa los requisitos de `expected` con el mismo criterio
+     * que una inscripción normal: requisitos de su plan -> lista flexible ->
+     * requisito cursándose en verano -> faltan requisitos.
+     *   kind: 'plan' (curso del catálogo de su plan) o 'electivo' (hoja ELECTIVOS)
+     *   detalleBase: explicación de por qué el código esperado es `expected`
+     */
+    const pushCodigoIncorrecto = (expected, expectedTitle, kind, detalleBase, extra) => {
       const nrcInfo = findEquivalentNrc_(en.nrc, expected, ctx.nrcIndex);
-      const c = Object.assign({}, base, {
-        issue: 'CODIGO_PLAN_INCORRECTO',
-        codEsperado: expected,
-        titEsperado: expectedTitle || en.title,
-        nrcCorrecto: nrcInfo.nrc || nrcInfo.status,
-        detalle
-      }, extra || {});
-      pushCase(c);
-      nrcRows.push(nrcRow_(c, nrcInfo));
+      const expTitle = expectedTitle || en.title;
+      const push = fields => {
+        const c = Object.assign({}, base, {
+          codEsperado: expected,
+          titEsperado: expTitle,
+          nrcCorrecto: nrcInfo.nrc || nrcInfo.status
+        }, extra || {}, fields);
+        pushCase(c);
+        nrcRows.push(nrcRow_(c, nrcInfo));
+      };
+
+      // Requisitos del código esperado
+      let reqRaw = '';
+      if (kind === 'electivo') {
+        const chk = electiveCheck_(ctx.electivos.byCode.get(expected), plan, carrera, mencion, ctx.plans);
+        reqRaw = chk.row ? asText_(chk.row.req).trim() : '';
+      } else {
+        reqRaw = asText_(planCatalog.codeToReq.get(expected)).trim();
+      }
+      if (!reqRaw) {
+        push({ issue: 'CODIGO_PLAN_INCORRECTO', detalle: `${detalleBase} (${expected} sin requisitos registrados).` });
+        return;
+      }
+
+      const evalWith = st => kind === 'electivo'
+        ? evaluateElectiveReq_(reqRaw, st, ctx.courseEquivalence)
+        : evaluatePrereqs_({
+          courseCode: expected, reqRaw, student: st,
+          mainCatalog: planCatalog, fallbackCatalogs: otherCatalogs,
+          courseEquivalence: ctx.courseEquivalence
+        });
+
+      // 1) Cumple los requisitos del código esperado
+      const ev = evalWith(student);
+      if (ev.cumple) {
+        if (ev.extraSources.length) cappValidated.push(cappRow_(en, carrera, plan, expected, ev.extraSources));
+        const notes = ev.equivalenceNotes.length ? ` Equivalencias utilizadas: ${ev.equivalenceNotes.join(' | ')}` : '';
+        push({
+          issue: 'CODIGO_PLAN_INCORRECTO', reqAlumno: reqRaw,
+          detalle: `${detalleBase} Cumple requisitos para ${expected}.${notes}`,
+          notas: ev.equivalenceNotes.join(' | ')
+        });
+        return;
+      }
+
+      // 2) Lista flexible, evaluada sobre el curso de SU plan (no sobre el
+      //    código inscrito), para no perderla por estar en el código de otro plan.
+      const expInFlex = kind === 'plan' && (inFlex || isFlexibleCourse_(expected, expTitle, ctx.flex));
+      let flexRes = null;
+      if (expInFlex) {
+        flexRes = evaluateFlex_(expected, expTitle, student, planCatalog, otherCatalogs, ctx);
+        if (flexRes.ok) {
+          const evF = flexRes.ev;
+          if (evF && evF.extraSources.length) cappValidated.push(cappRow_(en, carrera, plan, expected, evF.extraSources));
+          push({
+            issue: general.reportarFlexibles ? 'CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD' : 'CODIGO_PLAN_INCORRECTO',
+            flex: 'SI', reqAlumno: reqRaw, reqAlterno: flexRes.reqRaw,
+            detalle: `${detalleBase} No cumple los requisitos de ${expected} en su plan (${ev.detalle}), pero cumple ${flexRes.how}. ` +
+              'Corregir al código de su plan; la flexibilidad requiere solicitud del alumno (carta por Banner) y autorización de la Facultad.',
+            faltantes: extractMissingCodes_(ev.missingByAlt).join(', '),
+            notas: ev.equivalenceNotes.join(' | ')
+          });
+          return;
+        }
+      }
+      const evAlt = flexRes ? flexRes.ev : null;
+      const infoVerano = combineInfo_(
+        buildVeranoInfo_(ev.missingByAlt, student.verano),
+        evAlt ? buildVeranoInfo_(evAlt.missingByAlt, student.verano) : '',
+        'Alterno'
+      );
+
+      // 3) Requisito que se está cursando en verano
+      const evV = evalWith(studentV);
+      if (evV.cumple) {
+        push({
+          issue: 'CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO',
+          flex: expInFlex ? 'SI' : base.flex,
+          reqAlumno: reqRaw, reqAlterno: flexRes ? flexRes.reqRaw : '',
+          detalle: `${detalleBase} Para ${expected} le falta(n) requisito(s) que está cursando en verano (${ev.detalle}): ` +
+            'corregir al código de su plan; válido si aprueba el verano.',
+          infoVerano,
+          faltantes: extractMissingCodes_(ev.missingByAlt).join(', '),
+          notas: ev.equivalenceNotes.join(' | ')
+        });
+        return;
+      }
+
+      // 4) Faltan requisitos (formato que entiende el mensaje al estudiante)
+      push({
+        issue: 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS',
+        flex: expInFlex ? 'SI' : base.flex,
+        reqAlumno: reqRaw, reqAlterno: flexRes ? flexRes.reqRaw : '',
+        detalle: evAlt
+          ? `Su plan sugiere ${expected} pero se inscribió en ${code}. Faltan requisitos para ${expected}: Plan alumno: ${ev.detalle} ; Flexibilidad: ${evAlt.detalle}`
+          : `Su plan sugiere ${expected} pero se inscribió en ${code}. Faltan requisitos para ${expected}: ${ev.detalle}`,
+        infoVerano,
+        faltantes: extractMissingCodes_(ev.missingByAlt).join(', '),
+        notas: ev.equivalenceNotes.join(' | ')
+      });
     };
 
     /* ---- Caso 0: código fuera de todos los catálogos de plan ---- */
@@ -1333,7 +1460,7 @@ function analyze_(ctx) {
         // curso dictado con código de plan para otra mención)
         const alt = findPlanCourseByTitle_(en.title, planCatalog, carrera, plan, mencion, ctx);
         if (alt) {
-          pushCodigoIncorrecto(alt, planCatalog.codeToTitle.get(alt),
+          pushCodigoIncorrecto(alt, planCatalog.codeToTitle.get(alt), 'plan',
             `Electivo ${code} no corresponde a su plan/mención (${chk.reason}); en su plan ${plan.id} el curso es ${alt}.`,
             { elecPool: 'SI', elecPe: Array.from(elec.pe).join(',') });
           continue;
@@ -1354,7 +1481,7 @@ function analyze_(ctx) {
       // ¿Código homologado con un curso de su plan?
       const hom = findHomologatedInPlan_(code, en.title, planCatalog, carrera, plan, mencion, ctx);
       if (hom) {
-        pushCodigoIncorrecto(hom, planCatalog.codeToTitle.get(hom),
+        pushCodigoIncorrecto(hom, planCatalog.codeToTitle.get(hom), 'plan',
           `Se inscribió en ${code}; según las homologaciones, en su plan ${plan.id} corresponde ${hom}.`);
         continue;
       }
@@ -1383,7 +1510,7 @@ function analyze_(ctx) {
         const elecCode = findHomologatedElective_(code, en.title, plan, carrera, mencion, ctx);
         if (elecCode) {
           const e = ctx.electivos.byCode.get(elecCode);
-          pushCodigoIncorrecto(elecCode, e ? e.title : '',
+          pushCodigoIncorrecto(elecCode, e ? e.title : '', 'electivo',
             `Se inscribió en ${code}; para su plan ${plan.id}${mencion ? ` y mención ${mencion}` : ''} el curso corresponde al electivo ${elecCode}.`,
             { elecPool: 'SI' });
           continue;
@@ -1406,54 +1533,8 @@ function analyze_(ctx) {
         continue;
       }
 
-      const reqEqRaw = asText_(planCatalog.codeToReq.get(eqCode)).trim();
-      const nrcInfo = findEquivalentNrc_(en.nrc, eqCode, ctx.nrcIndex);
-      const eqTitle = planCatalog.codeToTitle.get(eqCode) || en.title;
-
-      if (!reqEqRaw) {
-        const c = Object.assign({}, base, {
-          issue: 'CODIGO_PLAN_INCORRECTO',
-          codEsperado: eqCode, titEsperado: eqTitle,
-          nrcCorrecto: nrcInfo.nrc || nrcInfo.status,
-          detalle: `Se inscribió en ${code}; su plan ${plan.id} usa ${eqCode} (equivalente por ${eqSource}; sin requisitos en catálogo).`
-        });
-        pushCase(c);
-        nrcRows.push(nrcRow_(c, nrcInfo));
-        continue;
-      }
-
-      const ev = evaluatePrereqs_({
-        courseCode: eqCode, reqRaw: reqEqRaw, student,
-        mainCatalog: planCatalog, fallbackCatalogs: otherCatalogs,
-        courseEquivalence: ctx.courseEquivalence
-      });
-
-      if (ev.cumple) {
-        const c = Object.assign({}, base, {
-          issue: 'CODIGO_PLAN_INCORRECTO',
-          codEsperado: eqCode, titEsperado: eqTitle,
-          nrcCorrecto: nrcInfo.nrc || nrcInfo.status,
-          reqAlumno: reqEqRaw,
-          detalle: buildCodigoIncorrectoCumpleMsg_(eqCode, plan.id, code, ev.equivalenceNotes) + ` (equivalente por ${eqSource})`,
-          notas: ev.equivalenceNotes.join(' | ')
-        });
-        pushCase(c);
-        nrcRows.push(nrcRow_(c, nrcInfo));
-        continue;
-      }
-
-      const c = Object.assign({}, base, {
-        issue: 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS',
-        codEsperado: eqCode, titEsperado: eqTitle,
-        nrcCorrecto: nrcInfo.nrc || nrcInfo.status,
-        reqAlumno: reqEqRaw,
-        detalle: `Su plan sugiere ${eqCode} pero se inscribió en ${code}. Faltan requisitos para ${eqCode}: ${ev.detalle}`,
-        infoVerano: buildVeranoInfo_(ev.missingByAlt, student.verano),
-        faltantes: extractMissingCodes_(ev.missingByAlt).join(', '),
-        notas: ev.equivalenceNotes.join(' | ')
-      });
-      pushCase(c);
-      nrcRows.push(nrcRow_(c, nrcInfo));
+      pushCodigoIncorrecto(eqCode, planCatalog.codeToTitle.get(eqCode), 'plan',
+        `Se inscribió en ${code}; su plan ${plan.id} usa ${eqCode} (equivalente por ${eqSource}).`);
       continue;
     }
 
@@ -1474,7 +1555,7 @@ function analyze_(ctx) {
         const elecCode = findElectiveByTitle_(en.title, plan, carrera, mencion, ctx);
         if (elecCode) {
           const e = ctx.electivos.byCode.get(elecCode);
-          pushCodigoIncorrecto(elecCode, e ? e.title : '',
+          pushCodigoIncorrecto(elecCode, e ? e.title : '', 'electivo',
             `${code} es un curso de la mención ${mChk.mencionCurso}; para la mención ${mencion} se dicta como electivo ${elecCode}.`,
             { elecPool: 'SI' });
         } else {
@@ -1814,6 +1895,10 @@ function nrcRow_(c, nrcInfo) {
     `Alumno ${c.plan} inscrito en código de otro plan (inscrito ${c.codigo}, esperado ${c.codEsperado}).`;
   if (c.issue === 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS') {
     obs += ' Además, presenta requisitos faltantes para el código esperado.';
+  } else if (c.issue === 'CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD') {
+    obs += ' Cumple el código esperado solo por lista flexible: requiere autorización de la Facultad.';
+  } else if (c.issue === 'CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO') {
+    obs += ' Le falta un requisito del código esperado que está cursando en verano.';
   }
   return [c.rut, c.titulo, c.nrc, nrcInfo.nrc || '', obs];
 }
@@ -3180,7 +3265,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v15)');
+  add('AUDITORÍA TOMA DE RAMOS (v16)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -3327,7 +3412,8 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
      inscritos son los alumnos de UG307 INSCRITOS en ese NRC (manda el UG307).
    - Ocupación LC = suma de inscritos / suma de cupos de los NRC que
      comparten la LISTA CRUZADA.
-   - Corrección de códigos: los casos CODIGO_PLAN_INCORRECTO con NRC
+   - Corrección de códigos: los casos CODIGO_PLAN_INCORRECTO (también los
+     que cumplen por flexibilidad o con requisito en verano) con NRC
      CORRECTO salen de su NRC y entran al NRC correcto; los casos
      CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS solo salen (no cumplen los
      requisitos del código correcto). Aparte se informa cuántos saldrían
@@ -3403,7 +3489,7 @@ function analyzeCupos_(ctx, result, solValidas) {
   for (const cs of result.cases) {
     const from = cleanNrc_(cs.nrc);
     const to = /^\d+$/.test(cleanNrc_(cs.nrcCorrecto)) ? cleanNrc_(cs.nrcCorrecto) : '';
-    if (cs.issue === 'CODIGO_PLAN_INCORRECTO') {
+    if (CODIGO_INCORRECTO_FACTIBLE_.has(cs.issue)) {
       if (to && to !== from) { once(salen, from, cs.rut, 'S'); once(entran, to, cs.rut, 'E'); }
     } else if (cs.issue === 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS') {
       once(salen, from, cs.rut, 'S');
@@ -4054,7 +4140,8 @@ function validarSolicitud_(s, ctx, horario, codigosUG307, cfg) {
 
   // NRC efectivo: donde se autorizaría (NRC correcto según su PE, si lo hay)
   const a = s.auditoria;
-  const nrcCorr = a.estado === 'CODIGO_PLAN_INCORRECTO' && /^\d+$/.test(cleanNrc_(a.nrcCorrecto)) ? cleanNrc_(a.nrcCorrecto) : '';
+  const codigoIncorrectoFactible = CODIGO_INCORRECTO_FACTIBLE_.has(a.estado);
+  const nrcCorr = codigoIncorrectoFactible && /^\d+$/.test(cleanNrc_(a.nrcCorrecto)) ? cleanNrc_(a.nrcCorrecto) : '';
   s.nrcEfectivo = nrcCorr || s.nrc;
 
   // 1) Alcance: asignatura presente en UG307
@@ -4085,10 +4172,15 @@ function validarSolicitud_(s, ctx, horario, codigosUG307, cfg) {
   }
 
   // 4) Plan de estudios, requisitos, mención (motor de la auditoría)
-  if (a.estado === 'CODIGO_PLAN_INCORRECTO') {
+  if (codigoIncorrectoFactible) {
     // Factible: se autoriza en el NRC correcto
     s.observaciones.push(`NRC incorrecto según su PE: su plan ${s.plan} usa ${a.codEsperado || '(código esperado)'}; ` +
       (nrcCorr ? `se autorizaría en NRC ${nrcCorr}` : 'no se identificó el NRC correcto en UG201 (revisar)'));
+    if (a.estado === 'CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD') {
+      s.observaciones.push(SOL_AUDIT_OBS_.CUMPLE_POR_FLEXIBILIDAD);
+    } else if (a.estado === 'CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO') {
+      s.observaciones.push(SOL_AUDIT_OBS_.REQUISITO_EN_VERANO);
+    }
   } else if (a.estado && a.estado !== 'CUMPLE') {
     if (SOL_AUDIT_OBS_[a.estado]) {
       s.observaciones.push(SOL_AUDIT_OBS_[a.estado] + (a.detalle && a.estado !== 'CUMPLE_POR_FLEXIBILIDAD' ? `: ${a.detalle}` : ''));
