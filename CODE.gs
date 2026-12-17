@@ -36,6 +36,9 @@
  *   - Por curso: alternativas (sección paralela / alternativa con el N final de
  *     cada sección), sala de menor capacidad asignada (capacidad y tipo de
  *     hora), cupos que se podrían abrir según esa sala y diagnóstico final.
+ *   - Compatibilidad de las alternativas con la carga inscrita de cada
+ *     solicitante (topes de clases/ayudantías/labs): cuántos solicitantes se
+ *     pueden reubicar y cuántos cupos se deben abrir en el curso solicitado.
  *   - UG201 normalizado incluye SALA y CAPACIDAD SALA.
  *
  * Novedades v16:
@@ -3977,7 +3980,7 @@ function analyzeEstadoTrasAuditoria_(ctx, result) {
   /* 3) Movimientos y eliminaciones (un alumno una vez por NRC) */
   const stats = { movimientos: 0, eliminaciones: 0, sinNrcCorrecto: 0, fueraAlcance: 0, entreCursos: 0,
     solicitudes: 0, solValidas: 0, solDuplicadas: 0, solFuera: 0 };
-  for (const rec of byNrc.values()) { rec.ent = 0; rec.sal = 0; rec.eli = 0; rec.solTot = 0; rec.solNoVal = 0; rec.solOtras = 0; rec.solRuts = new Set(); rec.solDup = 0; }
+  for (const rec of byNrc.values()) { rec.ent = 0; rec.sal = 0; rec.eli = 0; rec.solTot = 0; rec.solNoVal = 0; rec.solOtras = 0; rec.solRuts = new Set(); rec.solList = []; rec.solDup = 0; }
   const once = new Set();
   for (const c of result.cases) {
     const from = cleanNrc_(c.nrc);
@@ -4031,6 +4034,7 @@ function analyzeEstadoTrasAuditoria_(ctx, result) {
       const free = rec => rec.cupos - rec.insB - rec.solRuts.size;
       recs.sort((a, b) => free(b) - free(a));
       recs[0].solRuts.add(list[0].s.rut);
+      recs[0].solList.push(list[0].s);
       stats.solValidas++;
       for (const r of recs.slice(1)) { r.solDup++; stats.solDuplicadas++; }
     }
@@ -4092,7 +4096,63 @@ function analyzeEstadoTrasAuditoria_(ctx, result) {
     if (altList.length) partes.push('Alternativas: ' + alts.map(describe).concat(eqAlts.map(x => `[curso equivalente] ${describe(x)}`)).join(' | '));
     const detalle = partes.length ? partes.join(' · ')
       : `No hay secciones paralelas, secciones alternativas ni cursos equivalentes con cupos${sameUnits.length ? ` (hay ${sameUnits.length} otra(s) sección(es) del curso, sin cupos)` : ''}.`;
-    return { tipo, cuposPar, cuposAlt, total: cuposPar + cuposAlt, detalle };
+    return { tipo, cuposPar, cuposAlt, total: cuposPar + cuposAlt, detalle, candidatos: par.concat(altList) };
+  };
+
+  /* 6b) Compatibilidad de horario: ¿la alternativa le sirve a cada solicitante?
+     Una sección alternativa es compatible si no tiene tope de clases, ayudantías
+     o laboratorios con los NRC que el alumno tiene inscritos hoy (sin contar la
+     misma asignatura). Un tope solo en evaluaciones se informa pero no la
+     descarta. Los solicitantes se reubican respetando los cupos libres de cada
+     alternativa (primero los que tienen menos opciones). */
+  const horario = sol && sol.disponible ? sol.horario : null;
+  const compatibilidad = (u, alt) => {
+    const out = { reubicables: 0, sinAlternativa: 0, detalle: [] };
+    const sols = u.nrcs.flatMap(r => r.solList);
+    if (!sols.length) return out;
+    if (!horario) { out.sinAlternativa = sols.length; return out; }
+    const nrcEnAlt = (x, code) => (x.nrcs.find(r => r.code === code) || x.nrcs[0]).nrc;
+    const fmtTope = t => t.regulares.map(fmtSesionSol_).join('; ');
+    const cand = sols.map(s => {
+      const propios = new Set(horario.asigDeCodigo(s.codigo).nrcs.concat(u.nrcs.map(r => r.nrc)));
+      const carga = Array.from(ctx.ramos.nrcsByRut.get(s.rut) || []).filter(n => !propios.has(n));
+      const opciones = [];
+      const motivos = [];
+      for (const x of alt.candidatos) {
+        const n = nrcEnAlt(x, s.codigo);
+        let choque = null, soloEval = null;
+        for (const e of carga) {
+          const t = calcularTopeSol_(horario, n, e);
+          if (t.regulares.length) { choque = { e, t }; break; }
+          if (t.evaluaciones.length && !soloEval) soloEval = e;
+        }
+        if (choque) {
+          const inf = horario.nrc.get(choque.e);
+          motivos.push(`NRC ${n}: tope con ${inf ? inf.codigo : ''} NRC ${choque.e} (${fmtTope(choque.t)})`);
+        } else opciones.push({ x, n, soloEval });
+      }
+      return { s, opciones, motivos };
+    });
+    // Reubicación respetando cupos libres de cada alternativa
+    const libres = new Map(alt.candidatos.map(x => [x.key, free(x)]));
+    cand.sort((a, b) => a.opciones.length - b.opciones.length);
+    for (const c of cand) {
+      const op = c.opciones.find(o => libres.get(o.x.key) > 0);
+      const quien = `${c.s.rutRaw || c.s.rut}`;
+      if (op) {
+        libres.set(op.x.key, libres.get(op.x.key) - 1);
+        out.reubicables++;
+        out.detalle.push(`${quien}: compatible con NRC ${op.n}` +
+          (op.soloEval ? ` (solo tope de evaluaciones con NRC ${op.soloEval})` : '') +
+          (c.opciones.length > 1 ? ` (+${c.opciones.length - 1} opción(es) más)` : ''));
+      } else {
+        out.sinAlternativa++;
+        if (!alt.candidatos.length) out.detalle.push(`${quien}: el curso no tiene secciones alternativas con cupos`);
+        else if (c.opciones.length) out.detalle.push(`${quien}: alternativas compatibles sin cupos restantes`);
+        else out.detalle.push(`${quien}: tope en todas las alternativas → ${c.motivos.join(' | ')}`);
+      }
+    }
+    return out;
   };
 
   /* 7) Filas */
@@ -4103,24 +4163,40 @@ function analyzeEstadoTrasAuditoria_(ctx, result) {
 
   const cursoRows = [];
   const cstats = { cursos: afectados.length, sobreA: 0, sobreB: 0, sobreSol: 0, rebalancearB: 0, abrirA: 0, abrirB: 0,
-    faltantes: 0, cubreSala: 0, cubreAlt: 0, sinSolucion: 0, ampliables: 0 };
+    faltantes: 0, cubreSala: 0, cubreAlt: 0, sinSolucion: 0, ampliables: 0, debenAbrirse: 0, solReubicables: 0, solSinAlternativa: 0 };
   for (const u of afectados) {
     const alt = alternativas(u);
+    const comp = compatibilidad(u, alt);
     const falt = Math.max(0, u.insSol - u.cupos);
+    const reub = Math.min(falt, comp.reubicables);
+    const debeAbrir = Math.max(0, falt - comp.reubicables);   // solicitantes sin alternativa compatible
     const ampliar = u.salaMin ? Math.max(0, u.salaMin.cap - u.cupos) : 0;
-    let cubre;
-    if (falt <= 0) cubre = 'NO HAY CUPOS FALTANTES';
-    else if (!u.salaMin) cubre = 'SIN SALA PARA EVALUAR';
-    else cubre = ampliar >= falt ? 'SÍ' : `NO (faltan ${falt - ampliar})`;
+    const cubreTxt = need => {
+      if (need <= 0) return 'NO HAY CUPOS QUE ABRIR';
+      if (!u.salaMin) return 'SIN SALA PARA EVALUAR';
+      return ampliar >= need ? 'SÍ' : `NO (faltan ${need - ampliar})`;
+    };
+    const cubre = falt <= 0 ? 'NO HAY CUPOS FALTANTES' : cubreTxt(falt);
+    const cubreObl = cubreTxt(debeAbrir);
 
     let diag;
     if (falt > 0) {
       if (ampliar >= falt) { diag = `FALTAN ${falt} CUPOS: SE PUEDEN ABRIR EN LA SALA ASIGNADA`; cstats.cubreSala++; }
-      else if (ampliar + alt.total >= falt) { diag = `FALTAN ${falt} CUPOS: ABRIR ${ampliar} EN LA SALA Y REUBICAR ${falt - ampliar} EN ALTERNATIVAS`; cstats.cubreAlt++; }
-      else { diag = `FALTAN ${falt} CUPOS: SIN CUPOS SUFICIENTES EN SALA NI ALTERNATIVAS`; cstats.sinSolucion++; }
+      else if (ampliar >= debeAbrir) {
+        diag = `FALTAN ${falt} CUPOS: ABRIR ${ampliar} EN LA SALA Y REUBICAR ${falt - ampliar} EN ALTERNATIVAS COMPATIBLES`;
+        cstats.cubreAlt++;
+      } else {
+        diag = `FALTAN ${falt} CUPOS: ${debeAbrir} SOLICITANTE(S) SIN ALTERNATIVA COMPATIBLE Y LA SALA SOLO PERMITE ABRIR ${ampliar}`;
+        cstats.sinSolucion++;
+      }
       cstats.faltantes += falt;
+      cstats.debenAbrirse += debeAbrir;
     } else if (u.abrirB > 0) diag = 'REBALANCEAR CUPOS ENTRE NRC';
     else diag = 'HAY ESPACIO';
+    if (falt > 0) {
+      cstats.solReubicables += comp.reubicables;
+      cstats.solSinAlternativa += comp.sinAlternativa;
+    }
 
     if (u.insA > u.cupos) cstats.sobreA++;
     if (u.insB > u.cupos) cstats.sobreB++;
@@ -4140,8 +4216,9 @@ function analyzeEstadoTrasAuditoria_(ctx, result) {
         u.solTot, u.sol, u.solDup, u.solNoVal, u.solOtras,
         u.insSol, u.cupos - u.insSol, occ(u.insSol, u.cupos), falt,
         alt.tipo, alt.cuposPar, alt.cuposAlt, alt.total, alt.detalle,
+        comp.reubicables, comp.sinAlternativa, debeAbrir, comp.detalle.join('\n'),
         u.salaMin ? u.salaMin.salas : (hasRooms ? 'SIN SALA ASIGNADA' : 'UG201 SIN SALAS'),
-        u.salaMin ? u.salaMin.cap : '', u.salaMin ? u.salaMin.tipos : '', ampliar, cubre,
+        u.salaMin ? u.salaMin.cap : '', u.salaMin ? u.salaMin.tipos : '', ampliar, cubre, cubreObl,
         u.sinSala.join(', ')
       ]
     });
@@ -4202,8 +4279,11 @@ const ESTADO_CURSOS_HEADERS = [
   'SOLICITUDES NO VALIDAS', 'SOLICITUDES RESUELTAS / GESTIONADAS / EXCLUIDAS',
   'N FINAL CON SOLICITUDES VALIDAS', 'CUPOS LIBRES CON SOLICITUDES', 'OCUPACION CON SOLICITUDES', 'CUPOS FALTANTES CON SOLICITUDES',
   'ALTERNATIVA DEL CURSO', 'CUPOS EN SECCIONES PARALELAS', 'CUPOS EN SECCIONES ALTERNATIVAS', 'CUPOS DISPONIBLES TOTALES', 'DETALLE ALTERNATIVA',
+  'SOLICITANTES REUBICABLES EN ALTERNATIVA COMPATIBLE', 'SOLICITANTES SIN ALTERNATIVA COMPATIBLE (tope con su carga)',
+  'CUPOS QUE SE DEBEN ABRIR EN EL CURSO (solicitantes sin alternativa compatible)', 'DETALLE COMPATIBILIDAD POR SOLICITANTE',
   'SALA DE MENOR CAPACIDAD', 'CAPACIDAD SALA DE MENOR CAPACIDAD', 'TIPO DE HORA (SALA DE MENOR CAPACIDAD)',
-  'CUPOS QUE SE PODRIAN ABRIR SEGUN SALA', '¿CUBRE LOS CUPOS FALTANTES CON SOLICITUDES?', 'HORARIOS SIN SALA ASIGNADA'
+  'CUPOS QUE SE PODRIAN ABRIR SEGUN SALA', '¿CUBRE LOS CUPOS FALTANTES CON SOLICITUDES?',
+  '¿CUBRE LOS CUPOS QUE SE DEBEN ABRIR?', 'HORARIOS SIN SALA ASIGNADA'
 ];
 
 function writeEstadoOutputs_(ss, est) {
@@ -4235,8 +4315,9 @@ function writeEstadoOutputs_(ss, est) {
   if (est.available) {
     fmt(shC, ESTADO_CURSOS_HEADERS, est.cursoRows,
       ['OCUPACION HOY', 'A · OCUPACION', 'B · OCUPACION', 'OCUPACION CON SOLICITUDES'],
-      { 'DIAGNOSTICO FINAL': 260, TITULO: 220, 'A · ESTADO': 200, 'B · ESTADO': 200, 'ALTERNATIVA DEL CURSO': 220, 'DETALLE ALTERNATIVA': 480 },
-      ['DIAGNOSTICO FINAL', 'DETALLE ALTERNATIVA']);
+      { 'DIAGNOSTICO FINAL': 260, TITULO: 220, 'A · ESTADO': 200, 'B · ESTADO': 200, 'ALTERNATIVA DEL CURSO': 220, 'DETALLE ALTERNATIVA': 480,
+        'DETALLE COMPATIBILIDAD POR SOLICITANTE': 480 },
+      ['DIAGNOSTICO FINAL', 'DETALLE ALTERNATIVA', 'DETALLE COMPATIBILIDAD POR SOLICITANTE']);
     const cF = ESTADO_CURSOS_HEADERS.indexOf('CUPOS FALTANTES CON SOLICITUDES') + 1;
     const cD = ESTADO_CURSOS_HEADERS.indexOf('DIAGNOSTICO FINAL') + 1;
     const max = Math.max(shC.getMaxRows() - 1, 1);
@@ -4244,7 +4325,7 @@ function writeEstadoOutputs_(ss, est) {
     est.cursoRows.forEach((r, i) => {
       const f = r[cF - 1];
       const d = asText_(r[cD - 1]);
-      if (f > 0) shC.getRange(i + 2, cD).setBackground(d.indexOf('SIN CUPOS SUFICIENTES') !== -1 ? '#f8cbad' : '#fff2cc');
+      if (f > 0) shC.getRange(i + 2, cD).setBackground(d.indexOf('SIN ALTERNATIVA COMPATIBLE') !== -1 ? '#f8cbad' : '#fff2cc');
     });
   }
 }
@@ -4269,8 +4350,11 @@ function estadoResumenRows_(est, ctx) {
   if (s.solFuera) rows.push(['  · válidas fuera del alcance (NRC de otras facultades)', s.solFuera]);
   rows.push(['Con solicitudes · cursos sobre capacidad', `${s.sobreSol} (${s.faltantes} cupos faltantes)`]);
   rows.push(['  · se resuelven abriendo cupos en la sala asignada', s.cubreSala]);
-  rows.push(['  · sala + reubicación en alternativas', s.cubreAlt]);
-  rows.push(['  · sin cupos suficientes en sala ni alternativas', s.sinSolucion]);
+  rows.push(['  · sala + reubicación en alternativas compatibles', s.cubreAlt]);
+  rows.push(['  · solicitantes sin alternativa compatible y sala insuficiente', s.sinSolucion]);
+  rows.push(['Cursos con cupos faltantes · solicitantes reubicables en una alternativa sin tope de horario', s.solReubicables]);
+  rows.push(['Cursos con cupos faltantes · solicitantes sin alternativa compatible (tope con su carga o sin cupos)', s.solSinAlternativa]);
+  rows.push(['Cupos que se deben abrir en el curso solicitado (sin alternativa compatible)', s.debenAbrirse]);
   rows.push(['Cursos que podrían ampliar cupos según su sala de menor capacidad', est.hasRooms ? s.ampliables : 'El UG201 no trae SALA / CAPACIDAD SALA']);
   if (s.fueraAlcance) rows.push(['Casos fuera del alcance (NRC no encontrado en UG201 de ingeniería)', s.fueraAlcance]);
   return rows;
