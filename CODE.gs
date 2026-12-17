@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v16 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v17 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -24,6 +24,19 @@
  *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
  *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
  *   homologación por carrera).
+ *
+ * Novedades v17:
+ *   - Hojas ESTADO NRC TRAS AUDITORIA y ESTADO CURSOS TRAS AUDITORIA: cómo
+ *     quedarían los cursos (por NRC y por curso completo = LC o NRC sin LC) si
+ *     se ejecutan las correcciones. Escenario A: solo corrección de NRC.
+ *     Escenario B: corrección de NRC + desinscripción por requisitos (también
+ *     requisito en verano). Luego se suman las solicitudes especiales válidas
+ *     de ESTADO_CATEGORIAS_SOLICITUDES (Sección Cerrada por defecto), contando
+ *     una vez al alumno que pide la misma asignatura en varios NRC.
+ *   - Por curso: alternativas (sección paralela / alternativa con el N final de
+ *     cada sección), sala de menor capacidad asignada (capacidad y tipo de
+ *     hora), cupos que se podrían abrir según esa sala y diagnóstico final.
+ *   - UG201 normalizado incluye SALA y CAPACIDAD SALA.
  *
  * Novedades v16:
  *   - Lista flexible también con código incorrecto: si el alumno se inscribió
@@ -167,6 +180,8 @@ const SH = {
   OUT_SOL_VALID: 'SOLICITUDES_VALIDACION',
   OUT_SOL_NRC: 'SOLICITUDES_POR_NRC',
   OUT_SOL_TOPES: 'SOLICITUDES_TOPES',
+  OUT_ESTADO_NRC: 'ESTADO NRC TRAS AUDITORIA',
+  OUT_ESTADO_CURSOS: 'ESTADO CURSOS TRAS AUDITORIA',
 
   HISTORIAL: 'HISTORIAL_CASOS',
   SNAP_ACTUAL: 'SNAPSHOT_INSCRITOS',
@@ -224,6 +239,7 @@ DEFAULT_CFG[SH.CFG_GENERAL] = [
   ['SOL_UMBRAL_TOPES', 2, 'Solicitudes especiales: N° de estudiantes con solicitud válida de tope entre un mismo par de asignaturas desde el cual se destaca'],
   ['SOL_RESUELTA_POR_ASIGNATURA', 'NO', 'SI = una solicitud también se da por resuelta si el alumno está inscrito en otro NRC de la misma asignatura (otra sección o lista cruzada)'],
   ['SOL_TIPOS_EVALUACION', 'EXAM,PRBA,EXON', 'Tipos de reunión del UG201 que se tratan como evaluaciones al calcular topes'],
+  ['ESTADO_CATEGORIAS_SOLICITUDES', 'Sección Cerrada', 'Categorías de solicitudes especiales (separadas por coma) cuyas solicitudes válidas se suman en ESTADO NRC / CURSOS TRAS AUDITORIA'],
   ['SOL_TIPOS_IGNORADOS', 'SOBR', 'Tipos de reunión del UG201 que no se consideran al calcular topes']
 ];
 
@@ -436,9 +452,11 @@ function ejecutarAuditoria() {
     writeBajasOutput_(ss, bajas);
     completarSolicitudesConCupos_(result.solicitudes, cupos, ctx);
     writeSolicitudesOutputs_(ss, result.solicitudes);
+    const estado = analyzeEstadoTrasAuditoria_(ctx, result);
+    writeEstadoOutputs_(ss, estado);
 
     const secs = Math.round((Date.now() - t0) / 1000);
-    writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos, bajas);
+    writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos, bajas, estado);
 
     ss.toast(
       `Casos abiertos: ${result.cases.length} · nuevos hoy: ${tracking.newToday} · ` +
@@ -1190,7 +1208,7 @@ function normalizeCapp_(t) {
 /** UG201 -> NRC, CODIGO, LISTA CRUZADA, SECC., TIPO, PERIODO */
 function normalizeNrc_(t) {
   const g = colGetter_(t);
-  const out = [['NRC', 'CODIGO', 'LISTA CRUZADA', 'SECC.', 'TIPO', 'PERIODO', 'CUPOS', 'INSCRITOS', 'TITULO', 'HORARIO', 'INICIO', 'FIN']];
+  const out = [['NRC', 'CODIGO', 'LISTA CRUZADA', 'SECC.', 'TIPO', 'PERIODO', 'CUPOS', 'INSCRITOS', 'TITULO', 'HORARIO', 'INICIO', 'FIN', 'SALA', 'CAPACIDAD SALA']];
   const hasCupos = g.has('CUPOS') && g.has('INSCRITOS');
   const DAYS = [['LUNES', 'LU'], ['MARTES', 'MA'], ['MIERCOLES', 'MI'], ['MIÉRCOLES', 'MI'], ['JUEVES', 'JU'], ['VIERNES', 'VI'], ['SABADO', 'SA'], ['SÁBADO', 'SA']]
     .filter(([name]) => g.has(name));
@@ -1209,7 +1227,9 @@ function normalizeNrc_(t) {
       g.get(r, 'TITULO', 'ASIGNATURA'),
       scheduleSlots_(r, g, DAYS),
       g.get(r, 'INICIO', 'FECHA INICIO'),
-      g.get(r, 'FIN', 'FECHA FIN')
+      g.get(r, 'FIN', 'FECHA FIN'),
+      g.get(r, 'SALA'),
+      g.get(r, 'CAPACIDAD SALA', 'CAPACIDAD')
     ]);
   }
   return out;
@@ -3260,12 +3280,12 @@ function writeSctControlOutput_(ss, ctx) {
   writeTable_(ss, SH.OUT_SCT, ['RUT', 'CARRERA', 'SCT SUMA SIMPLE (ANTES)', 'SCT CORREGIDO', 'DIFERENCIA'], rows);
 }
 
-function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos, bajas) {
+function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos, bajas, estado) {
   const rows = [];
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v16)');
+  add('AUDITORÍA TOMA DE RAMOS (v17)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -3371,6 +3391,9 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   blank();
 
   for (const r of solicitudesResumenRows_(result.solicitudes)) add(...r);
+  blank();
+
+  for (const r of estadoResumenRows_(estado, ctx)) add(...r);
   blank();
 
   add('SCT');
@@ -3847,6 +3870,410 @@ function writeBajasOutput_(ss, bajas) {
     const col = header.indexOf('OCUPACION CURSO') + 1;
     sh.getRange(2, col, rows.length, 1).setNumberFormat('0%');
   }
+}
+
+/* =========================
+   ESTADO TRAS AUDITORÍA (NRC y curso completo)
+   Cómo quedarían los cursos si se ejecutan las correcciones de la auditoría.
+   Dos hojas con el mismo cálculo: ESTADO NRC TRAS AUDITORIA (una fila por NRC)
+   y ESTADO CURSOS TRAS AUDITORIA (una fila por curso completo: la LISTA
+   CRUZADA si agrupa varios NRC; si no, el NRC).
+
+   Escenarios:
+     A · Solo corrección de NRC: los casos CODIGO_PLAN_INCORRECTO y
+         CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD con NRC CORRECTO pasan
+         de su NRC al NRC correcto. Nadie se elimina.
+     B · Corrección de NRC + eliminación por requisitos: A más la eliminación
+         (desde su NRC actual) de REQUISITOS_FALTANTES, REQUISITO_EN_VERANO,
+         CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS y
+         CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO.
+     Con solicitudes: B más las solicitudes especiales válidas de las
+         categorías de ESTADO_CATEGORIAS_SOLICITUDES (Sección Cerrada por
+         defecto), en su NRC efectivo. Un alumno que pide la misma asignatura
+         en varios NRC cuenta una sola vez (en el NRC con más cupos libres).
+   Permanecen: CUMPLE_POR_FLEXIBILIDAD y los demás tipos de caso.
+   Inscritos = alumnos del UG307 por NRC (mismo criterio que CUPOS CRITICOS).
+   Alcance: NRC de PREFIJOS_INGENIERIA (sin EXCLUSIONES) del período revisado.
+   Se informan los cursos con al menos un movimiento, eliminación o solicitud.
+   Curso completo: alternativas (sección paralela / alternativa, con el N final
+   de cada sección) y la sala de menor capacidad asignada (todos los tipos de
+   hora del UG201) para saber cuántos cupos se podrían abrir.
+========================= */
+const ESTADO_MOVE_ISSUES_ = new Set(['CODIGO_PLAN_INCORRECTO', 'CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD']);
+const ESTADO_ELIM_ISSUES_ = new Set(['REQUISITOS_FALTANTES', 'REQUISITO_EN_VERANO',
+  'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS', 'CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO']);
+
+function analyzeEstadoTrasAuditoria_(ctx, result) {
+  const data = ctx.nrcData;
+  if (!data || data.length < 2) return { available: false, reason: 'UG201 sin datos' };
+  const h = headerIndex_(data[0]);
+  const col = name => h.get(name);
+  if (col('CUPOS') === undefined) return { available: false, reason: 'UG201 sin columna CUPOS' };
+
+  /* 1) NRC del período (alcance de CUPOS CRITICOS) */
+  const byNrc = new Map();
+  let anyCupos = false;
+  for (let i = 1; i < data.length; i++) {
+    const r = data[i];
+    const nrc = cleanNrc_(r[col('NRC')]);
+    const code = cleanCode_(r[col('CODIGO')]);
+    if (!nrc || !code) continue;
+    const per = cleanCatalog_(r[col('PERIODO')]);
+    if (per && per !== ctx.period) continue;
+    const m = code.match(/^([A-Z]+)/);
+    if (!m || !ctx.general.prefijosIngenieria.has(m[1])) continue;
+    if (exclusionCategory_(ctx.excl, code)) continue;
+
+    let rec = byNrc.get(nrc);
+    if (!rec) {
+      rec = { nrc, code, title: asText_(r[col('TITULO')]).trim(), secc: asText_(r[col('SECC.')]).trim(),
+        lc: asText_(r[col('LISTA CRUZADA')]).trim(), cupos: 0, sched: new Set(), rooms: [], sinSala: new Set() };
+      byNrc.set(nrc, rec);
+    }
+    if (!rec.lc) rec.lc = asText_(r[col('LISTA CRUZADA')]).trim();
+    const cup = toNumberStrict_(r[col('CUPOS')]);
+    if (!isNaN(cup)) { rec.cupos = Math.max(rec.cupos, cup); anyCupos = true; }
+    const horario = asText_(r[col('HORARIO')]).trim();
+    for (const slot of horario.split(';')) if (slot.trim()) rec.sched.add(slot.trim());
+
+    // Sala de la fila (cada fila del UG201 es un tipo de hora del NRC)
+    const tipo = asText_(r[col('TIPO')]).trim().toUpperCase();
+    const sala = col('SALA') === undefined ? '' : asText_(r[col('SALA')]).trim();
+    const cap = col('CAPACIDAD SALA') === undefined ? NaN : toNumberStrict_(r[col('CAPACIDAD SALA')]);
+    if (sala && !isNaN(cap) && cap > 0) rec.rooms.push({ sala, cap, tipo });
+    else if (horario) rec.sinSala.add(tipo || '?');
+  }
+  if (!anyCupos) return { available: false, reason: 'El UG201 no trae la columna CUPOS' };
+  const hasRooms = col('CAPACIDAD SALA') !== undefined;
+
+  // Inscritos por NRC según UG307
+  const seen = new Set();
+  for (const rec of byNrc.values()) rec.ins = 0;
+  for (const en of ctx.ramos.rows) {
+    const k = `${en.rut}|${en.nrc}`;
+    if (!en.nrc || seen.has(k)) continue;
+    seen.add(k);
+    const rec = byNrc.get(en.nrc);
+    if (rec) rec.ins++;
+  }
+
+  /* 2) Unidades: la LC completa (si agrupa varios NRC) o el NRC */
+  const lcCount = new Map();
+  for (const rec of byNrc.values()) { const k = normalizeNrcKey_(rec.lc); if (k) incMap_(lcCount, k); }
+  const units = new Map();
+  const unitsByCode = new Map();
+  for (const rec of byNrc.values()) {
+    const k = normalizeNrcKey_(rec.lc);
+    const key = k && lcCount.get(k) >= 2 ? rec.lc : `NRC ${rec.nrc}`;
+    rec.unit = key;
+    let u = units.get(key);
+    if (!u) { u = { key, lc: key === rec.lc ? rec.lc : '', nrcs: [], codes: new Set(), sched: new Set() }; units.set(key, u); }
+    u.nrcs.push(rec); u.codes.add(rec.code);
+    for (const s of rec.sched) u.sched.add(s);
+    if (!unitsByCode.has(rec.code)) unitsByCode.set(rec.code, new Set());
+    unitsByCode.get(rec.code).add(key);
+  }
+
+  /* 3) Movimientos y eliminaciones (un alumno una vez por NRC) */
+  const stats = { movimientos: 0, eliminaciones: 0, sinNrcCorrecto: 0, fueraAlcance: 0, entreCursos: 0,
+    solicitudes: 0, solValidas: 0, solDuplicadas: 0, solFuera: 0 };
+  for (const rec of byNrc.values()) { rec.ent = 0; rec.sal = 0; rec.eli = 0; rec.solTot = 0; rec.solNoVal = 0; rec.solOtras = 0; rec.solRuts = new Set(); rec.solDup = 0; }
+  const once = new Set();
+  for (const c of result.cases) {
+    const from = cleanNrc_(c.nrc);
+    const recFrom = byNrc.get(from);
+    if (ESTADO_MOVE_ISSUES_.has(c.issue)) {
+      const to = cleanNrc_(c.nrcCorrecto);
+      if (!/^\d+$/.test(to) || to === from) { stats.sinNrcCorrecto++; continue; }
+      const recTo = byNrc.get(to);
+      if (!recFrom || !recTo) { stats.fueraAlcance++; continue; }
+      const k = `M|${c.rut}|${from}`;
+      if (once.has(k)) continue;
+      once.add(k);
+      recFrom.sal++; recTo.ent++; stats.movimientos++;
+      if (recFrom.unit !== recTo.unit) stats.entreCursos++;
+    } else if (ESTADO_ELIM_ISSUES_.has(c.issue)) {
+      if (!recFrom) { stats.fueraAlcance++; continue; }
+      const k = `E|${c.rut}|${from}`;
+      if (once.has(k)) continue;
+      once.add(k);
+      recFrom.eli++; stats.eliminaciones++;
+    }
+  }
+  for (const rec of byNrc.values()) {
+    rec.insA = rec.ins + rec.ent - rec.sal;
+    rec.insB = rec.insA - rec.eli;
+  }
+
+  /* 4) Solicitudes especiales válidas de las categorías configuradas */
+  const sol = result.solicitudes;
+  const cats = estadoCategoriasSolicitudes_(ctx.general);
+  const catOk = s => { const c = normalizeTitle_(s.categoria); return cats.some(x => c.indexOf(x) !== -1); };
+  if (sol && sol.disponible) {
+    const validas = new Map();   // rut|asignatura -> [solicitudes válidas]
+    for (const s of sol.solicitudes) {
+      if (!catOk(s)) continue;
+      const rec = byNrc.get(s.nrcEfectivo || s.nrc) || byNrc.get(s.nrc);
+      if (!rec) { if (s.valida) stats.solFuera++; continue; }
+      stats.solicitudes++;
+      rec.solTot++;
+      if (s.resultado === SOL_RES_.NO_VALIDA) rec.solNoVal++;
+      else if (!s.valida) rec.solOtras++;
+      else {
+        const k = `${s.rut}|${sol.horario.asigDeCodigo(s.codigo).clave}`;
+        if (!validas.has(k)) validas.set(k, []);
+        validas.get(k).push({ s, rec });
+      }
+    }
+    // Un alumno una vez por asignatura: el NRC con más cupos libres (tras B y lo ya asignado)
+    for (const list of validas.values()) {
+      const recs = unique_(list.map(x => x.rec));
+      const free = rec => rec.cupos - rec.insB - rec.solRuts.size;
+      recs.sort((a, b) => free(b) - free(a));
+      recs[0].solRuts.add(list[0].s.rut);
+      stats.solValidas++;
+      for (const r of recs.slice(1)) { r.solDup++; stats.solDuplicadas++; }
+    }
+  }
+  for (const rec of byNrc.values()) {
+    rec.sol = rec.solRuts.size;
+    rec.insSol = rec.insB + rec.sol;
+  }
+
+  /* 5) Totales por curso */
+  for (const u of units.values()) {
+    const sum = f => u.nrcs.reduce((a, r) => a + f(r), 0);
+    u.cupos = sum(r => r.cupos); u.ins = sum(r => r.ins); u.ent = sum(r => r.ent); u.sal = sum(r => r.sal);
+    u.eli = sum(r => r.eli); u.insA = sum(r => r.insA); u.insB = sum(r => r.insB);
+    u.abrirA = sum(r => Math.max(0, r.insA - r.cupos)); u.abrirB = sum(r => Math.max(0, r.insB - r.cupos));
+    u.solTot = sum(r => r.solTot); u.solNoVal = sum(r => r.solNoVal); u.solOtras = sum(r => r.solOtras);
+    u.sol = sum(r => r.sol); u.solDup = sum(r => r.solDup); u.insSol = sum(r => r.insSol);
+    u.afectado = u.ent + u.sal + u.eli + u.solTot > 0;
+    const rooms = u.nrcs.flatMap(r => r.rooms);
+    u.sinSala = unique_(u.nrcs.flatMap(r => Array.from(r.sinSala))).sort();
+    if (rooms.length) {
+      const min = Math.min(...rooms.map(x => x.cap));
+      const at = rooms.filter(x => x.cap === min);
+      u.salaMin = { cap: min, salas: unique_(at.map(x => x.sala)).sort().join(', '), tipos: unique_(at.map(x => x.tipo)).sort().join(', ') };
+    } else u.salaMin = null;
+  }
+
+  /* 6) Alternativas con el N final (B + solicitudes) de cada sección */
+  const free = u => Math.max(0, u.cupos - u.insSol);
+  const schedKey = u => Array.from(u.sched).sort().join('; ');
+  const describe = u => {
+    const nrcs = u.nrcs.map(x => `${x.nrc} ${x.code} secc. ${x.secc || '-'}`).join(' + ');
+    return `${nrcs}${u.lc ? ` (LC ${u.lc})` : ''}: ${free(u)} cupos libres (${u.insSol}/${u.cupos} final)`;
+  };
+  const alternativas = u => {
+    const byFree = (a, b) => free(b) - free(a);
+    const same = new Set();
+    for (const code of u.codes) for (const k of (unitsByCode.get(code) || [])) if (k !== u.key) same.add(k);
+    const sameUnits = Array.from(same).map(k => units.get(k));
+    const my = schedKey(u);
+    const parallel = sameUnits.filter(x => my && schedKey(x) === my);
+    const par = parallel.filter(x => free(x) > 0).sort(byFree);
+    const alts = sameUnits.filter(x => !parallel.includes(x) && free(x) > 0).sort(byFree);
+    const eqCodes = new Set(expandEquivalentCodes_(Array.from(u.codes), ctx.courseEquivalence));
+    for (const c of u.codes) eqCodes.delete(c);
+    const eqKeys = new Set();
+    for (const code of eqCodes) for (const k of (unitsByCode.get(code) || [])) if (k !== u.key && !same.has(k)) eqKeys.add(k);
+    const eqAlts = Array.from(eqKeys).map(k => units.get(k)).filter(x => free(x) > 0).sort(byFree);
+    const altList = alts.concat(eqAlts);
+    const cuposPar = par.reduce((a, x) => a + free(x), 0);
+    const cuposAlt = altList.reduce((a, x) => a + free(x), 0);
+    let tipo;
+    if (par.length && altList.length) tipo = 'SECCIÓN PARALELA Y ALTERNATIVA CON CUPOS';
+    else if (par.length) tipo = 'SECCIÓN PARALELA CON CUPOS (mismo horario)';
+    else if (altList.length) tipo = 'SECCIÓN ALTERNATIVA CON CUPOS (otro horario)';
+    else tipo = 'SIN ALTERNATIVA DE CURSO DISPONIBLE';
+    const partes = [];
+    if (par.length) partes.push('Paralelas: ' + par.map(describe).join(' | '));
+    if (altList.length) partes.push('Alternativas: ' + alts.map(describe).concat(eqAlts.map(x => `[curso equivalente] ${describe(x)}`)).join(' | '));
+    const detalle = partes.length ? partes.join(' · ')
+      : `No hay secciones paralelas, secciones alternativas ni cursos equivalentes con cupos${sameUnits.length ? ` (hay ${sameUnits.length} otra(s) sección(es) del curso, sin cupos)` : ''}.`;
+    return { tipo, cuposPar, cuposAlt, total: cuposPar + cuposAlt, detalle };
+  };
+
+  /* 7) Filas */
+  const occ = (ins, cup) => cup > 0 ? Math.round(ins / cup * 1000) / 1000 : (ins > 0 ? 'SIN CUPOS' : 0);
+  const estadoEsc = (ins, cup, abrir) => ins > cup ? 'SOBRE CAPACIDAD: ABRIR CUPOS EN EL CURSO'
+    : (abrir > 0 ? 'REBALANCEAR CUPOS ENTRE NRC' : 'HAY ESPACIO');
+  const afectados = Array.from(units.values()).filter(u => u.afectado);
+
+  const cursoRows = [];
+  const cstats = { cursos: afectados.length, sobreA: 0, sobreB: 0, sobreSol: 0, rebalancearB: 0, abrirA: 0, abrirB: 0,
+    faltantes: 0, cubreSala: 0, cubreAlt: 0, sinSolucion: 0, ampliables: 0 };
+  for (const u of afectados) {
+    const alt = alternativas(u);
+    const falt = Math.max(0, u.insSol - u.cupos);
+    const ampliar = u.salaMin ? Math.max(0, u.salaMin.cap - u.cupos) : 0;
+    let cubre;
+    if (falt <= 0) cubre = 'NO HAY CUPOS FALTANTES';
+    else if (!u.salaMin) cubre = 'SIN SALA PARA EVALUAR';
+    else cubre = ampliar >= falt ? 'SÍ' : `NO (faltan ${falt - ampliar})`;
+
+    let diag;
+    if (falt > 0) {
+      if (ampliar >= falt) { diag = `FALTAN ${falt} CUPOS: SE PUEDEN ABRIR EN LA SALA ASIGNADA`; cstats.cubreSala++; }
+      else if (ampliar + alt.total >= falt) { diag = `FALTAN ${falt} CUPOS: ABRIR ${ampliar} EN LA SALA Y REUBICAR ${falt - ampliar} EN ALTERNATIVAS`; cstats.cubreAlt++; }
+      else { diag = `FALTAN ${falt} CUPOS: SIN CUPOS SUFICIENTES EN SALA NI ALTERNATIVAS`; cstats.sinSolucion++; }
+      cstats.faltantes += falt;
+    } else if (u.abrirB > 0) diag = 'REBALANCEAR CUPOS ENTRE NRC';
+    else diag = 'HAY ESPACIO';
+
+    if (u.insA > u.cupos) cstats.sobreA++;
+    if (u.insB > u.cupos) cstats.sobreB++;
+    if (falt > 0) cstats.sobreSol++;
+    if (u.insB <= u.cupos && u.abrirB > 0) cstats.rebalancearB++;
+    cstats.abrirA += u.abrirA; cstats.abrirB += u.abrirB;
+    if (ampliar > 0) cstats.ampliables++;
+
+    cursoRows.push({
+      falt, occB: u.cupos > 0 ? u.insSol / u.cupos : 0,
+      row: [
+        diag, u.key, u.nrcs[0].title, u.nrcs.map(x => x.nrc).join(', '), Array.from(u.codes).join(', '),
+        u.cupos, u.ins, occ(u.ins, u.cupos),
+        u.sal, u.eli,
+        u.insA, occ(u.insA, u.cupos), u.abrirA, estadoEsc(u.insA, u.cupos, u.abrirA),
+        u.insB, u.cupos - u.insB, occ(u.insB, u.cupos), u.abrirB, estadoEsc(u.insB, u.cupos, u.abrirB),
+        u.solTot, u.sol, u.solDup, u.solNoVal, u.solOtras,
+        u.insSol, u.cupos - u.insSol, occ(u.insSol, u.cupos), falt,
+        alt.tipo, alt.cuposPar, alt.cuposAlt, alt.total, alt.detalle,
+        u.salaMin ? u.salaMin.salas : (hasRooms ? 'SIN SALA ASIGNADA' : 'UG201 SIN SALAS'),
+        u.salaMin ? u.salaMin.cap : '', u.salaMin ? u.salaMin.tipos : '', ampliar, cubre,
+        u.sinSala.join(', ')
+      ]
+    });
+  }
+  cursoRows.sort((a, b) => b.falt - a.falt || b.occB - a.occB);
+
+  const nrcRows = [];
+  for (const u of afectados.slice().sort((a, b) => a.key.localeCompare(b.key))) {
+    for (const r of u.nrcs.slice().sort((a, b) => a.code.localeCompare(b.code) || a.nrc.localeCompare(b.nrc))) {
+      const rooms = r.rooms;
+      let sala = null;
+      if (rooms.length) {
+        const min = Math.min(...rooms.map(x => x.cap));
+        const at = rooms.filter(x => x.cap === min);
+        sala = { cap: min, salas: unique_(at.map(x => x.sala)).sort().join(', '), tipos: unique_(at.map(x => x.tipo)).sort().join(', ') };
+      }
+      nrcRows.push([
+        u.key, r.lc || 'NRC sin LC asociada', r.nrc, r.code, r.secc, r.title,
+        r.cupos, r.ins, occ(r.ins, r.cupos),
+        r.ent, r.sal, r.insA, r.cupos - r.insA, occ(r.insA, r.cupos), Math.max(0, r.insA - r.cupos),
+        r.eli, r.insB, r.cupos - r.insB, occ(r.insB, r.cupos), Math.max(0, r.insB - r.cupos),
+        r.solTot, r.sol, r.solDup, r.insSol, r.cupos - r.insSol, occ(r.insSol, r.cupos), Math.max(0, r.insSol - r.cupos),
+        sala ? sala.salas : (hasRooms ? 'SIN SALA ASIGNADA' : 'UG201 SIN SALAS'), sala ? sala.cap : '', sala ? sala.tipos : '',
+        Array.from(r.sinSala).sort().join(', ')
+      ]);
+    }
+  }
+
+  return { available: true, cursoRows: cursoRows.map(x => x.row), nrcRows, stats: Object.assign(stats, cstats), hasRooms, cats };
+}
+
+/** Categorías de solicitudes que se suman (CONFIG_GENERAL: ESTADO_CATEGORIAS_SOLICITUDES). */
+function estadoCategoriasSolicitudes_(general) {
+  const raw = general.raw && general.raw.get('ESTADO_CATEGORIAS_SOLICITUDES');
+  const list = splitList_(raw || 'Sección Cerrada').map(normalizeTitle_).filter(Boolean);
+  return list.length ? list : ['SECCION CERRADA'];
+}
+
+const ESTADO_NRC_HEADERS = [
+  'CURSO (LC o NRC)', 'LISTA CRUZADA', 'NRC', 'CODIGO', 'SECC.', 'TITULO',
+  'CUPOS', 'INSCRITOS HOY', 'OCUPACION HOY',
+  'ENTRAN POR CORRECCION', 'SALEN POR CORRECCION',
+  'A · INSCRITOS TRAS CORREGIR NRC', 'A · CUPOS LIBRES', 'A · OCUPACION', 'A · CUPOS A ABRIR (mover antes de eliminar)',
+  'SE DESINSCRIBEN POR REQUISITOS',
+  'B · INSCRITOS TRAS CORREGIR + ELIMINAR', 'B · CUPOS LIBRES', 'B · OCUPACION', 'B · CUPOS A ABRIR (eliminar primero)',
+  'SOLICITUDES (categorías consideradas)', 'SOLICITUDES VALIDAS (alumnos)', 'VALIDAS CONTADAS EN OTRO NRC (mismo alumno y asignatura)',
+  'N FINAL CON SOLICITUDES VALIDAS', 'CUPOS LIBRES CON SOLICITUDES', 'OCUPACION CON SOLICITUDES', 'CUPOS FALTANTES CON SOLICITUDES',
+  'SALA DE MENOR CAPACIDAD (NRC)', 'CAPACIDAD SALA DE MENOR CAPACIDAD', 'TIPO DE HORA (SALA DE MENOR CAPACIDAD)', 'HORARIOS SIN SALA ASIGNADA'
+];
+
+const ESTADO_CURSOS_HEADERS = [
+  'DIAGNOSTICO FINAL', 'CURSO (LC o NRC)', 'TITULO', 'NRC', 'CODIGOS',
+  'CUPOS CURSO', 'INSCRITOS HOY', 'OCUPACION HOY',
+  'ALUMNOS QUE SE MUEVEN ENTRE NRC DE LA LC (corrección de código)', 'ALUMNOS QUE SE DESINSCRIBEN POR NO CUMPLIR REQUISITOS',
+  'A · INSCRITOS TRAS CORREGIR NRC', 'A · OCUPACION', 'A · CUPOS A ABRIR EN NRC DESTINO', 'A · ESTADO',
+  'B · INSCRITOS TRAS CORREGIR + ELIMINAR', 'B · CUPOS LIBRES', 'B · OCUPACION', 'B · CUPOS A ABRIR EN NRC DESTINO', 'B · ESTADO',
+  'SOLICITUDES (categorías consideradas)', 'SOLICITUDES VALIDAS (alumnos)', 'VALIDAS CONTADAS EN OTRO NRC (mismo alumno y asignatura)',
+  'SOLICITUDES NO VALIDAS', 'SOLICITUDES RESUELTAS / GESTIONADAS / EXCLUIDAS',
+  'N FINAL CON SOLICITUDES VALIDAS', 'CUPOS LIBRES CON SOLICITUDES', 'OCUPACION CON SOLICITUDES', 'CUPOS FALTANTES CON SOLICITUDES',
+  'ALTERNATIVA DEL CURSO', 'CUPOS EN SECCIONES PARALELAS', 'CUPOS EN SECCIONES ALTERNATIVAS', 'CUPOS DISPONIBLES TOTALES', 'DETALLE ALTERNATIVA',
+  'SALA DE MENOR CAPACIDAD', 'CAPACIDAD SALA DE MENOR CAPACIDAD', 'TIPO DE HORA (SALA DE MENOR CAPACIDAD)',
+  'CUPOS QUE SE PODRIAN ABRIR SEGUN SALA', '¿CUBRE LOS CUPOS FALTANTES CON SOLICITUDES?', 'HORARIOS SIN SALA ASIGNADA'
+];
+
+function writeEstadoOutputs_(ss, est) {
+  const pctCols = (header, names) => names.map(n => header.indexOf(n) + 1).filter(c => c > 0);
+  const fmt = (sh, header, rows, pcts, widths, wrap) => {
+    if (!rows.length) return;
+    for (const c of pctCols(header, pcts)) sh.getRange(2, c, rows.length, 1).setNumberFormat('0%');
+    sh.getRange(1, 1, 1, header.length).setWrap(true).setVerticalAlignment('middle');
+    for (const [name, w] of Object.entries(widths)) {
+      const c = header.indexOf(name) + 1;
+      if (c > 0) sh.setColumnWidth(c, w);
+    }
+    for (const name of wrap) {
+      const c = header.indexOf(name) + 1;
+      if (c > 0) sh.getRange(2, c, rows.length, 1).setWrap(true).setVerticalAlignment('top');
+    }
+    if (sh.getFilter()) sh.getFilter().remove();
+    sh.getRange(1, 1, rows.length + 1, header.length).createFilter();
+  };
+
+  const nrcRows = est.available ? (est.nrcRows.length ? est.nrcRows : [['Sin cursos afectados por la auditoría']]) : [[`Sin análisis: ${est.reason}`]];
+  const shN = writeTable_(ss, SH.OUT_ESTADO_NRC, ESTADO_NRC_HEADERS, nrcRows);
+  if (est.available) fmt(shN, ESTADO_NRC_HEADERS, est.nrcRows,
+    ['OCUPACION HOY', 'A · OCUPACION', 'B · OCUPACION', 'OCUPACION CON SOLICITUDES'],
+    { TITULO: 220 }, []);
+
+  const cRows = est.available ? (est.cursoRows.length ? est.cursoRows : [['Sin cursos afectados por la auditoría']]) : [[`Sin análisis: ${est.reason}`]];
+  const shC = writeTable_(ss, SH.OUT_ESTADO_CURSOS, ESTADO_CURSOS_HEADERS, cRows);
+  if (est.available) {
+    fmt(shC, ESTADO_CURSOS_HEADERS, est.cursoRows,
+      ['OCUPACION HOY', 'A · OCUPACION', 'B · OCUPACION', 'OCUPACION CON SOLICITUDES'],
+      { 'DIAGNOSTICO FINAL': 260, TITULO: 220, 'A · ESTADO': 200, 'B · ESTADO': 200, 'ALTERNATIVA DEL CURSO': 220, 'DETALLE ALTERNATIVA': 480 },
+      ['DIAGNOSTICO FINAL', 'DETALLE ALTERNATIVA']);
+    const cF = ESTADO_CURSOS_HEADERS.indexOf('CUPOS FALTANTES CON SOLICITUDES') + 1;
+    const cD = ESTADO_CURSOS_HEADERS.indexOf('DIAGNOSTICO FINAL') + 1;
+    const max = Math.max(shC.getMaxRows() - 1, 1);
+    shC.getRange(2, cD, max, 1).setBackground(null);
+    est.cursoRows.forEach((r, i) => {
+      const f = r[cF - 1];
+      const d = asText_(r[cD - 1]);
+      if (f > 0) shC.getRange(i + 2, cD).setBackground(d.indexOf('SIN CUPOS SUFICIENTES') !== -1 ? '#f8cbad' : '#fff2cc');
+    });
+  }
+}
+
+/** Sección para la hoja RESUMEN. */
+function estadoResumenRows_(est, ctx) {
+  const rows = [['ESTADO TRAS AUDITORÍA (hojas ESTADO NRC TRAS AUDITORIA y ESTADO CURSOS TRAS AUDITORIA)']];
+  if (!est || !est.available) { rows.push(['Sin datos', est ? est.reason : 'No se ejecutó el análisis']); return rows; }
+  const s = est.stats;
+  rows.push(['Cursos con movimientos, eliminaciones o solicitudes', s.cursos]);
+  rows.push(['A · Movimientos al NRC correcto (alumnos)', s.movimientos]);
+  if (s.entreCursos) rows.push(['  · de ellos, entre cursos distintos (otra LC o NRC)', s.entreCursos]);
+  rows.push(['  · sin NRC correcto identificado (no se mueven)', s.sinNrcCorrecto]);
+  rows.push(['A · Cursos sobre capacidad', s.sobreA]);
+  rows.push(['A · Cupos a abrir en NRC de destino (mover antes de eliminar)', s.abrirA]);
+  rows.push(['B · Desinscripciones por requisitos (incluye requisito en verano)', s.eliminaciones]);
+  rows.push(['B · Cursos sobre capacidad', s.sobreB]);
+  rows.push(['B · Cupos a abrir en NRC de destino (eliminar primero)', s.abrirB]);
+  rows.push([`Solicitudes consideradas (${est.cats.join(', ')})`, s.solicitudes]);
+  rows.push(['  · alumnos con solicitud válida (una vez por asignatura)', s.solValidas]);
+  rows.push(['  · válidas en varios NRC de la misma asignatura (no suman)', s.solDuplicadas]);
+  if (s.solFuera) rows.push(['  · válidas fuera del alcance (NRC de otras facultades)', s.solFuera]);
+  rows.push(['Con solicitudes · cursos sobre capacidad', `${s.sobreSol} (${s.faltantes} cupos faltantes)`]);
+  rows.push(['  · se resuelven abriendo cupos en la sala asignada', s.cubreSala]);
+  rows.push(['  · sala + reubicación en alternativas', s.cubreAlt]);
+  rows.push(['  · sin cupos suficientes en sala ni alternativas', s.sinSolucion]);
+  rows.push(['Cursos que podrían ampliar cupos según su sala de menor capacidad', est.hasRooms ? s.ampliables : 'El UG201 no trae SALA / CAPACIDAD SALA']);
+  if (s.fueraAlcance) rows.push(['Casos fuera del alcance (NRC no encontrado en UG201 de ingeniería)', s.fueraAlcance]);
+  return rows;
 }
 
 /* =========================
