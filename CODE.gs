@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v20.1 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v20.2 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -29,10 +29,11 @@
  *   homologación por carrera).
  *
  * Novedades v20.1:
- *   - Reporte de cierre: las fórmulas se escriben con setFormula (sintaxis en
- *     inglés, válida en planillas en español) y los enlaces a hojas como texto
- *     enriquecido en vez de HYPERLINK. Antes, las fórmulas escritas con
- *     setValues fallaban en planillas con configuración regional en español.
+ *   - Reporte de cierre: se crea con configuración regional en_US mientras se
+ *     escriben las fórmulas (en inglés) y luego vuelve a la configuración de la
+ *     cuenta (ej. es_CL), donde se muestran traducidas. Antes daban error en
+ *     planillas en español. Los enlaces a hojas son texto enriquecido (sin
+ *     HYPERLINK) y los colores condicionales se basan en texto. (v20.2)
  *
  * Novedades v20:
  *   - Solicitudes especiales según los "Criterios para la evaluación de
@@ -3494,7 +3495,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v20.1)');
+  add('AUDITORÍA TOMA DE RAMOS (v20.2)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -5988,6 +5989,12 @@ function generarReporteCierre_(ss, general) {
   const per = cleanCatalog_(general.periodoRevision) || cleanCatalog_(D.k.periodo);
   const nombre = `Reporte de cierre toma de ramos ${per} - ${Utilities.formatDate(ahora, tz, 'yyyy-MM-dd HH.mm')}`;
   const out = SpreadsheetApp.create(nombre);
+  // Las fórmulas se escriben en inglés (IF, COUNTIF, SUBSTITUTE, separador ","). Google
+  // Sheets las interpreta según la configuración regional de la planilla, así que se
+  // crea en en_US y al final se vuelve a la configuración original: las fórmulas se
+  // guardan sin idioma y pasan a mostrarse en español (SI, CONTAR.SI, ";").
+  const localeOriginal = out.getSpreadsheetLocale();
+  if (localeOriginal !== 'en_US') out.setSpreadsheetLocale('en_US');
   const S = {};
   const first = out.getSheets()[0]; first.setName(RC_.LEE); S.LEE = first;
   for (const k of ['PLAN', 'DES', 'MOV', 'FLX', 'MEN', 'CUP', 'SOL', 'BAJ', 'OTR']) S[k] = out.insertSheet(RC_[k]);
@@ -6177,8 +6184,8 @@ function generarReporteCierre_(ss, general) {
   const stHdr = ['Paso', 'Qué hacer', 'Hoja', 'Total', 'Hechos', 'Avance', 'Tipo', 'Responsable', 'Observaciones'];
   rcBlock_(sh, rs, stHdr, [], { inputs: ['Responsable', 'Observaciones'] });
   const gid = {}; for (const k of Object.keys(S)) gid[RC_[k]] = S[k].getSheetId();
-  // Textos con setValues; fórmulas con setFormula (sintaxis en inglés, independiente
-  // del idioma de la planilla) y enlaces a hojas como texto enriquecido (sin fórmula).
+  // Textos con setValues; fórmulas con setFormula (en inglés: la planilla está en en_US
+  // mientras se arma) y enlaces a hojas como texto enriquecido (sin fórmula).
   const vals = steps.map(st => [st[0], st[1], st[2], '', '', '', st[5], '', '']);
   const stR = sh.getRange(rs + 1, 1, vals.length, stHdr.length);
   stR.setNumberFormat('@').setValues(vals).setWrap(true).setVerticalAlignment('top').setBorder(true, true, true, true, true, true, '#bfbfbf', SpreadsheetApp.BorderStyle.SOLID);
@@ -6287,6 +6294,8 @@ function generarReporteCierre_(ss, general) {
   S.LEE.setTabColor(RC_COLOR_.navy); S.PLAN.setTabColor('#c00000');
   for (const k of ['DES', 'MOV', 'FLX', 'MEN', 'CUP', 'SOL', 'BAJ', 'OTR']) S[k].setTabColor('#8ea9db');
   out.setActiveSheet(S.LEE);
+  SpreadsheetApp.flush();
+  if (localeOriginal && localeOriginal !== 'en_US') out.setSpreadsheetLocale(localeOriginal);
   SpreadsheetApp.flush();
 
   // Carpeta y copia .xlsx
