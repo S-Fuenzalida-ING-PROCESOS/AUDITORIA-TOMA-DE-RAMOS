@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v21 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v21.1 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -37,6 +37,13 @@
  *     fechas, evaluaciones, NRC que están en una fuente y no en la otra y
  *     secciones por crear, marcando las que afectan solicitudes. Resumen en RESUMEN.
  *   - Parámetro nuevo: HOJA_HORARIO (nombre de la hoja, por defecto HORARIO).
+ *   - v21.1: discrepancias según las reglas de creación del HORARIO (repo
+ *     REVISION-TOPES-HORARIO): las fechas de CLAS/AYUD/LAB las fija
+ *     PARAMETROS_HORARIO y las PRBA/EXAM vienen del calendario del MAESTRO, así
+ *     que fechas distintas y evaluaciones solo en HORARIO no son discrepancias
+ *     (se cuentan en RESUMEN). Se informan: clases/ayudantías/labs en otro día u
+ *     hora, NRC en una sola fuente, evaluaciones del UG201 ausentes en HORARIO,
+ *     secciones por crear y tipos de reunión no considerados.
  *   - "Tope de evaluaciones" (NO VÁLIDA) es solo evaluación contra evaluación.
  *     Una prueba que coincide con una clase/ayudantía/laboratorio de otro curso
  *     queda como observación para revisar.
@@ -3511,7 +3518,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v21)');
+  add('AUDITORÍA TOMA DE RAMOS (v21.1)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -4721,7 +4728,7 @@ function analyzeSolicitudes_(ss, ctx, auditResult) {
   let discAfectan = 0;
   for (const d of (horario.discrepancias || [])) {
     d.afecta = d.nrc && nrcRelevantes.has(d.nrc) ? 'SÍ' : (d.nrc ? 'NO' : '-');
-    if (d.afecta === 'SÍ' && HORARIO_DISC_ORDEN_.indexOf(d.tipo) <= 4) discAfectan++;
+    if (d.afecta === 'SÍ' && HORARIO_DISC_RELEVANTES_.has(d.tipo)) discAfectan++;
   }
   if (discAfectan) alerts.push(['HORARIO Y UG201 CON DIFERENCIAS', discAfectan,
     `${discAfectan} discrepancia(s) entre HORARIO y UG201 en NRC de solicitudes o de la carga de los solicitantes (se usó HORARIO). Ver hoja ${SH.OUT_HORARIO_DISC}.`]);
@@ -5693,14 +5700,13 @@ function readHorarioFacultad_(ss, general, cfg) {
 /** Aplica el HORARIO sobre el índice del UG201 (manda HORARIO) y devuelve las discrepancias. */
 function aplicarHorarioFacultad_(nrcMap, hf, ctx, codigosValidos) {
   const disc = [];
-  const stats = { nrcHorario: 0, nrcPorLc: 0, nrcSoloUg201: 0 };
+  const stats = { nrcHorario: 0, nrcPorLc: 0, nrcSoloUg201: 0, nrcFechasPorRegla: 0, nrcEvalSoloHorario: 0, evalSoloHorario: 0 };
   if (!hf || !hf.disponible) return { disc, stats };
   const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const fecha = d => d ? Utilities.formatDate(d, Session.getScriptTimeZone(), 'dd/MM/yyyy') : '';
   const kReg = x => `${x.tipo}|${x.dia}|${x.ini}|${x.fin}`;
   const kEv = x => `${kReg(x)}|${fecha(x.dIni)}`;
   const txt = x => `${x.tipo} ${x.dia} ${hhmm(x.ini)}-${hhmm(x.fin)}` + (x.esEval ? ` ${fecha(x.dIni)}` : '');
-  const txtF = x => `${txt(x)} (${fecha(x.dIni)} a ${fecha(x.dFin)})`;
   const add = (tipo, info, h, u, usa) => disc.push({ tipo, nrc: info.nrc, codigo: info.codigo, titulo: info.titulo, secc: info.secc,
     soloHorario: h, soloUg201: u, seUsa: usa, afecta: '' });
   const enAlcance = info => {
@@ -5729,19 +5735,21 @@ function aplicarHorarioFacultad_(nrcMap, hf, ctx, codigosValidos) {
     const hk = new Set(hR.map(kReg)), uk = new Set(uR.map(kReg));
     const soloH = unique_(hR.filter(x => !uk.has(kReg(x))).map(txt)), soloU = unique_(uR.filter(x => !hk.has(kReg(x))).map(txt));
     if (soloH.length || soloU.length) add('Clase/ayudantía/laboratorio distinta (día u hora)', info, soloH.join('\n'), soloU.join('\n'), 'HORARIO');
-    // Regulares: fechas de inicio y término
+    // Regulares: fechas de inicio y término. No es discrepancia: el HORARIO fija las
+    // fechas por regla (PARAMETROS_HORARIO: CLASS_START, CLASS_START_PRIMER_SEMESTRE,
+    // AYUD_START, CLASS_END, fines propios de ING1103/ING6103, CEG hasta el día antes
+    // del EXAM, ING1400 solo la primera semana). Solo se cuenta.
     const fH = new Map(hR.map(x => [kReg(x), `${fecha(x.dIni)}-${fecha(x.dFin)}`]));
-    const difF = uR.filter(x => fH.has(kReg(x)) && fH.get(kReg(x)) !== `${fecha(x.dIni)}-${fecha(x.dFin)}`);
-    if (difF.length) {
-      add('Fechas de inicio o término distintas', info,
-        unique_(difF.map(x => txtF(hR.find(y => kReg(y) === kReg(x))))).join('\n'), unique_(difF.map(txtF)).join('\n'), 'HORARIO');
-    }
-    // Evaluaciones
+    if (uR.some(x => fH.has(kReg(x)) && fH.get(kReg(x)) !== `${fecha(x.dIni)}-${fecha(x.dFin)}`)) stats.nrcFechasPorRegla++;
+    // Evaluaciones. Las PRBA/EXAM del HORARIO vienen del calendario del MAESTRO y en
+    // general no están en el UG201: que estén solo en HORARIO no es discrepancia (se
+    // cuentan). Sí lo es una evaluación del UG201 que no está en el HORARIO.
     const hE = H.filter(x => x.esEval), uE = U.filter(x => x.esEval);
     const hek = new Set(hE.map(kEv)), uek = new Set(uE.map(kEv));
-    const eH = unique_(hE.filter(x => !uek.has(kEv(x))).map(txt)), eU = unique_(uE.filter(x => !hek.has(kEv(x))).map(txt));
-    if (eH.length) add('Evaluaciones solo en HORARIO', info, eH.join('\n'), '', 'HORARIO');
-    if (eU.length) add('Evaluaciones solo en UG201 (no se consideran)', info, '', eU.join('\n'), 'HORARIO');
+    const nH = hE.filter(x => !uek.has(kEv(x))).length;
+    if (nH) { stats.nrcEvalSoloHorario++; stats.evalSoloHorario += nH; }
+    const eU = unique_(uE.filter(x => !hek.has(kEv(x))).map(txt));
+    if (eU.length) add('Evaluación del UG201 que no está en el HORARIO (no se considera)', info, '', eU.join('\n'), 'HORARIO');
     info.sesiones = H.map(x => Object.assign({}, x));
     info.fuenteHorario = viaLc ? `HORARIO (por LC ${info.lc})` : 'HORARIO';
   }
@@ -5763,9 +5771,11 @@ function aplicarHorarioFacultad_(nrcMap, hf, ctx, codigosValidos) {
 }
 
 const HORARIO_DISC_HEADERS_ = ['TIPO DE DISCREPANCIA', 'AFECTA SOLICITUDES', 'NRC', 'CODIGO', 'TITULO', 'SECC.', 'SOLO EN HORARIO', 'SOLO EN UG201', 'SE USA'];
-const HORARIO_DISC_ORDEN_ = ['Clase/ayudantía/laboratorio distinta (día u hora)', 'Fechas de inicio o término distintas', 'NRC solo en HORARIO (no está en UG201)',
-  'NRC sin HORARIO (se usa UG201)', 'Evaluaciones solo en UG201 (no se consideran)', 'Evaluaciones solo en HORARIO', 'Sección por crear en HORARIO (sin NRC)',
+const HORARIO_DISC_ORDEN_ = ['Clase/ayudantía/laboratorio distinta (día u hora)', 'NRC solo en HORARIO (no está en UG201)',
+  'NRC sin HORARIO (se usa UG201)', 'Evaluación del UG201 que no está en el HORARIO (no se considera)', 'Sección por crear en HORARIO (sin NRC)',
   'Tipo de reunión no considerado (se ignora)'];
+/** Discrepancias que pueden cambiar un tope (se destacan y generan alerta si afectan solicitudes). */
+const HORARIO_DISC_RELEVANTES_ = new Set(HORARIO_DISC_ORDEN_.slice(0, 4));
 
 function writeDiscrepanciasHorario_(ss, sol) {
   const hor = sol && sol.horario;
@@ -5776,7 +5786,7 @@ function writeDiscrepanciasHorario_(ss, sol) {
   const ord = t => { const i = HORARIO_DISC_ORDEN_.indexOf(t); return i < 0 ? 99 : i; };
   const rows = hor.discrepancias.slice()
     .sort((a, b) => ord(a.tipo) - ord(b.tipo) || (a.afecta === 'SÍ' ? 0 : 1) - (b.afecta === 'SÍ' ? 0 : 1) || asText_(a.codigo).localeCompare(asText_(b.codigo)))
-    .map(d => ({ values: [d.tipo, d.afecta, d.nrc, d.codigo, d.titulo, d.secc, d.soloHorario, d.soloUg201, d.seUsa], alerta: d.afecta === 'SÍ' && ord(d.tipo) <= 4, fuerte: false }));
+    .map(d => ({ values: [d.tipo, d.afecta, d.nrc, d.codigo, d.titulo, d.secc, d.soloHorario, d.soloUg201, d.seUsa], alerta: d.afecta === 'SÍ' && HORARIO_DISC_RELEVANTES_.has(d.tipo), fuerte: false }));
   const sh = writeSolTable_(ss, SH.OUT_HORARIO_DISC, HORARIO_DISC_HEADERS_, rows.length ? rows : [{ values: ['Sin discrepancias entre HORARIO y UG201'] }],
     { 1: 300, 2: 90, 5: 240, 7: 300, 8: 300, 9: 120 }, [1, 7, 8]);
   paintSolAlerts_(sh, rows);
@@ -5791,6 +5801,9 @@ function horarioResumenRows_(sol) {
   const by = new Map(), byAf = new Map();
   for (const d of hor.discrepancias) { incMap_(by, d.tipo); if (d.afecta === 'SÍ') incMap_(byAf, d.tipo); }
   for (const t of HORARIO_DISC_ORDEN_) if (by.has(t)) rows.push([`  ${t}`, by.get(t), `${byAf.get(t) || 0} afectan solicitudes`]);
+  rows.push(['No son discrepancias (reglas de creación del HORARIO)']);
+  rows.push(['  NRC con fechas de inicio/término fijadas por PARAMETROS_HORARIO', st.nrcFechasPorRegla]);
+  rows.push(['  Evaluaciones del calendario del MAESTRO que no están en el UG201', st.evalSoloHorario, `en ${st.nrcEvalSoloHorario} NRC`]);
   return rows;
 }
 
@@ -6100,7 +6113,7 @@ function rcDatos_(ss, general) {
   if (sct) alertas.push(['Alumnos con SCT corregido', sct,
     'El script descuenta cursos que cubren varias reglas del RA311. Revisar CONTROL_SCT antes de desinscribir casos que fallan solo por SCT.']);
   if (excl.length) alertas.push(['Inscripciones no auditadas (hoja EXCLUSIONES)', '', excl.join(' · ')]);
-  const discH = rcRead_(ss, SH.OUT_HORARIO_DISC).filter(r => asText_(r['AFECTA SOLICITUDES']) === 'SÍ' && HORARIO_DISC_ORDEN_.indexOf(asText_(r['TIPO DE DISCREPANCIA'])) <= 4);
+  const discH = rcRead_(ss, SH.OUT_HORARIO_DISC).filter(r => asText_(r['AFECTA SOLICITUDES']) === 'SÍ' && HORARIO_DISC_RELEVANTES_.has(asText_(r['TIPO DE DISCREPANCIA'])));
   if (discH.length) alertas.push(['Horario: diferencias entre HORARIO y UG201', discH.length,
     `Afectan NRC de solicitudes (se usó HORARIO para los topes). Avisar a programación académica. NRC: ${unique_(discH.map(r => rcNrc_(r.NRC))).join(', ')}. Detalle en la hoja ${SH.OUT_HORARIO_DISC} del archivo de auditoría.`]);
   const ctrl = resumen.filter(r => ['FECHA LIMITE VENCIDA', 'FECHA LIMITE SIN DEFINIR', 'UG101 SIN COLUMNA DE MENCION', 'MENCIONES NO RECONOCIDAS'].indexOf(asText_(r[0])) !== -1);
