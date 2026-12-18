@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v19.1 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v20 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -16,6 +16,7 @@
  *   RA307 CAPP .......... RA307 CAPP Adicional (opcional)
  *   UG201 NRC ........... UG201 Listado de NRC del período revisado
  *   UG101 VIGENTES ...... UG101 Alumnos Vigentes (opcional; CARRERA y MENCION)
+ *   UG305 PROMEDIOS ..... UG305 Alumnos con Promedio y Catálogo (opcional; PGAG)
  *   SOLICITUDES ESPECIALES  export de Solicitudes Especiales (opcional)
  *   Si una hoja estándar no existe se aceptan los nombres antiguos
  *   (RAMOS INSCRITOS, RAMOS INSCRITOS VERANO, CUMPLIMIENTO MALLA,
@@ -26,6 +27,28 @@
  *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
  *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
  *   homologación por carrera).
+ *
+ * Novedades v20:
+ *   - Solicitudes especiales según los "Criterios para la evaluación de
+ *     excepciones" de la Facultad. Cada solicitud se evalúa con su toma de ramos
+ *     real y el NRC pedido (no con la categoría ni el comentario del alumno):
+ *     · Topes: solo se consideran CLAS, AYUD y LABT (y las evaluaciones). Se
+ *       aceptan AYUD-AYUD, CLAS-AYUD, LABT-AYUD, LABT-CLAS y LABT-LABT; un tope
+ *       CLAS-CLAS o entre evaluaciones la deja NO VÁLIDA. Con un tope permitido
+ *       se exige no haber reprobado en el semestre anterior y no superar 33
+ *       créditos (salvo PGAG >= 5,30, del UG305).
+ *     · Créditos sobre 33: máximo 36 y haber aprobado todo el último año
+ *       académico (dos semestres anteriores).
+ *     · NRC lleno: si otra sección del mismo curso tiene cupos y no tiene tope
+ *       con su carga, la solicitud no se acoge (se indica el NRC).
+ *     · Reprobados desde RA307 (nota < 4,0, REP o N). Créditos inscritos desde
+ *       UG307 y créditos del NRC desde UG201.
+ *     · Visión global por alumno: n° de solicitudes, topes pedidos, créditos si
+ *       se aprueban todas sus válidas y detalle (no se limita a un tope).
+ *   - Ya no se rechaza por "tope no declarado": todo tope con la carga real se
+ *     evalúa con las reglas anteriores.
+ *   - Parámetros nuevos: SOL_TIPOS_TOPE, SOL_TOPES_PERMITIDOS, SOL_MAX_CREDITOS,
+ *     SOL_MAX_CREDITOS_EXCESO, SOL_PGAG_MIN_TOPE. Hoja de reporte nueva UG305 PROMEDIOS.
  *
  * Novedades v19.1:
  *   - Solicitudes especiales: una asignatura es válida si está en el UG307 del
@@ -184,6 +207,7 @@ const SH = {
   R_CAPP: 'RA307 CAPP',
   R_NRC: 'UG201 NRC',
   R_VIGENTES: 'UG101 VIGENTES',
+  R_PROMEDIOS: 'UG305 PROMEDIOS',
   R_SOLICITUDES: 'SOLICITUDES ESPECIALES',
 
   // Nombres antiguos (respaldo)
@@ -282,7 +306,12 @@ DEFAULT_CFG[SH.CFG_GENERAL] = [
   ['REPORTE_CIERRE_EXPORTAR_XLSX', 'SI', 'SI = además del Google Sheets, guardar una copia .xlsx en la misma carpeta.'],
   ['REPORTE_CIERRE_PRIMER_ANO', 'ING1102, ING1103, ING1105, ING1106, ING1107, ING1108, ING1400', 'Códigos de primer año: en BAJA INSCRIPCIÓN se informan sin acción (se completan con los novatos).'],
   ['REPORTE_CIERRE_GENERADO', '', 'Lo completa el script con el enlace del reporte creado automáticamente. Borrar para que se cree otro en la próxima ejecución.'],
-  ['SOL_TIPOS_IGNORADOS', 'SOBR', 'Tipos de reunión del UG201 que no se consideran al calcular topes']
+  ['SOL_TIPOS_IGNORADOS', 'SOBR', 'Tipos de reunión del UG201 que no se consideran al calcular topes'],
+  ['SOL_TIPOS_TOPE', 'CLAS,AYUD,LABT', 'Tipos de reunión regulares que cuentan para topes (los demás, salvo evaluaciones, se ignoran)'],
+  ['SOL_TOPES_PERMITIDOS', 'AYUD-AYUD,CLAS-AYUD,LABT-AYUD,LABT-CLAS,LABT-LABT', 'Combinaciones de tope que se pueden autorizar (en cualquier orden). Las demás (ej. CLAS-CLAS) y los topes de evaluaciones dejan la solicitud NO VÁLIDA'],
+  ['SOL_MAX_CREDITOS', 33, 'Máximo regular de créditos inscritos'],
+  ['SOL_MAX_CREDITOS_EXCESO', 36, 'Máximo de créditos con solicitud de exceso (requiere haber aprobado todo el último año académico)'],
+  ['SOL_PGAG_MIN_TOPE', '5,3', 'PGAG mínimo (UG305) para autorizar un tope superando SOL_MAX_CREDITOS']
 ];
 
 DEFAULT_CFG[SH.CFG_EXCL] = [
@@ -441,7 +470,7 @@ function crearHojasNecesarias() {
   const hasHomolog = ss.getSheets().some(sh => normalizeTitle_(sh.getName()).startsWith(normalizeTitle_(prefix) + ' '));
   if (!hasHomolog) addSheet(`${prefix} (CARRERA)`, TEMPLATE_HEADERS.HOMOLOGACION);
 
-  for (const name of [SH.R_INSCRITOS, SH.R_VERANO, SH.R_CUMPLIMIENTO, SH.R_CAPP, SH.R_NRC, SH.R_VIGENTES]) {
+  for (const name of [SH.R_INSCRITOS, SH.R_VERANO, SH.R_CUMPLIMIENTO, SH.R_CAPP, SH.R_NRC, SH.R_VIGENTES, SH.R_PROMEDIOS]) {
     const legacy = Object.values(REPORTS).find(r => r.names[0] === name);
     const hasLegacy = legacy && legacy.names.slice(1).some(n => ss.getSheetByName(n));
     if (!hasLegacy) addSheet(name, null);
@@ -945,7 +974,31 @@ function loadContext_(ss) {
   const ramos = readEnrollments_(inputs.ramos);
   const verano = inputs.verano
     ? readEnrollments_(inputs.verano)
-    : { rows: [], codesByRut: new Map(), nrcsByRut: new Map() };
+    : { rows: [], codesByRut: new Map(), nrcsByRut: new Map(), creditosByRut: new Map() };
+
+  // PGAG (UG305) y reprobados por período (RA307)
+  const pgagByRut = new Map();
+  if (inputs.promedios) {
+    for (let i = 1; i < inputs.promedios.length; i++) {
+      const rut = cleanRut_(inputs.promedios[i][0]);
+      const v = toNumberStrict_(inputs.promedios[i][1]);
+      if (rut && !isNaN(v)) pgagByRut.set(rut, v);
+    }
+  }
+  const reprobadosByRut = new Map();   // rut -> [{ per, code, nota }]
+  if (inputs.capp) {
+    const hc = headerIndex_(inputs.capp[0]);
+    for (let i = 1; i < inputs.capp.length; i++) {
+      const r = inputs.capp[i];
+      const nota = asText_(r[hc.get('NOTA')]).trim().toUpperCase();
+      const n = toNumberStrict_(nota.replace(',', '.'));
+      const rep = (/^\d/.test(nota) && !isNaN(n) && n < 4) || nota === 'REP' || nota === 'N';
+      if (!rep) continue;
+      const rut = cleanRut_(r[hc.get('RUT')]);
+      if (!reprobadosByRut.has(rut)) reprobadosByRut.set(rut, []);
+      reprobadosByRut.get(rut).push({ per: cleanCatalog_(r[hc.get('PERIODO CURSADO')]), code: cleanCode_(r[hc.get('CODIGO')]), nota });
+    }
+  }
 
   return {
     now, todayKey, general, plans, excl, menciones, homolog, noEqCount: noEq.size / 2,
@@ -957,18 +1010,20 @@ function loadContext_(ss) {
     sources: inputs.sources,
     inputAlerts: inputs.alerts,
     hasAlumnos: !!inputs.alumnos,
-    mencionCols
+    mencionCols,
+    pgagByRut, hasPromedios: !!inputs.promedios, reprobadosByRut, hasCapp: !!inputs.capp
   };
 }
 
 /** data: tabla canónica [encabezado, ...filas] (ver normalizeRamos_). */
 function readEnrollments_(data) {
-  const out = { rows: [], codesByRut: new Map(), nrcsByRut: new Map() };
+  const out = { rows: [], codesByRut: new Map(), nrcsByRut: new Map(), creditosByRut: new Map() };
   if (!data || data.length < 2) return out;
 
   const h = headerIndex_(data[0]);
   const cRut = h.get('RUT'), cCod = h.get('CODIGO'), cCat = h.get('CATALOGO');
-  const cTit = h.get('TITULO'), cNrc = h.get('NRC');
+  const cTit = h.get('TITULO'), cNrc = h.get('NRC'), cCred = h.get('CREDITOS');
+  const credVisto = new Set();
 
   for (let i = 1; i < data.length; i++) {
     const r = data[i];
@@ -992,6 +1047,11 @@ function readEnrollments_(data) {
     let n = out.nrcsByRut.get(rut);
     if (!n) { n = new Set(); out.nrcsByRut.set(rut, n); }
     if (row.nrc) n.add(row.nrc);
+
+    // Créditos inscritos (un NRC una vez)
+    const cr = cCred === undefined ? NaN : toNumberStrict_(r[cCred]);
+    const kc = `${rut}|${row.nrc || code}`;
+    if (!isNaN(cr) && !credVisto.has(kc)) { credVisto.add(kc); out.creditosByRut.set(rut, (out.creditosByRut.get(rut) || 0) + cr); }
   }
   return out;
 }
@@ -1008,7 +1068,8 @@ const REPORTS = {
   RA311: { label: 'RA311 - Cumplimiento de Malla', key: ['RUT', 'CREDITOS'], names: [SH.R_CUMPLIMIENTO, SH.CUMPLIMIENTO] },
   RA307: { label: 'RA307 - CAPP Adicional', key: ['RUT', 'NOTA'], names: [SH.R_CAPP, SH.CAPP_ADICIONAL] },
   UG201: { label: 'UG201 - Listado de NRC por Periodo', key: ['NRC', 'PERIODO'], names: [SH.R_NRC, SH.NRC] },
-  UG101: { label: 'UG101 - Listado Alumnos Vigentes', key: ['RUT', 'CARRERA'], names: [SH.R_VIGENTES, SH.VIGENTES_OLD] }
+  UG101: { label: 'UG101 - Listado Alumnos Vigentes', key: ['RUT', 'CARRERA'], names: [SH.R_VIGENTES, SH.VIGENTES_OLD] },
+  UG305: { label: 'UG305 - Reporte Alumnos con Promedio y Catálogo', key: ['RUT', 'PROMEDIO RAMOS APROBADOS'], names: [SH.R_PROMEDIOS] }
 };
 
 function loadInputs_(ss, general) {
@@ -1111,6 +1172,8 @@ function loadInputs_(ss, general) {
   const capp = loadOne('RA307', false, normalizeCapp_);
   const nrc = loadOne('UG201', true, normalizeNrc_);
   const alumnos = loadOne('UG101', false, normalizeAlumnos_);
+  const promedios = loadOne('UG305', false, normalizePromedios_);
+  if (promedios && !promedios.pgagEncontrado) alerts.push(['UG305 SIN PGAG', SH.R_PROMEDIOS, 'No se encontró la columna PROMEDIO GENERAL ACUMULADO: no se evalúa la excepción de créditos por PGAG en topes.']);
 
   // UG201 debe corresponder al período revisado.
   const nrcPeriods = new Set();
@@ -1120,7 +1183,7 @@ function loadInputs_(ss, general) {
       `El listado de NRC corresponde a ${Array.from(nrcPeriods).join(', ')} y se revisa ${period}: no se calculará NRC CORRECTO hasta pegar el UG201 de ${period}.`]);
   }
 
-  return { period, summerPeriod, ramos, verano, cumplimiento, capp, nrc, alumnos, sources, alerts };
+  return { period, summerPeriod, ramos, verano, cumplimiento, capp, nrc, alumnos, promedios, sources, alerts };
 }
 
 function splitByPeriod_(data) {
@@ -1175,7 +1238,7 @@ function findReportSheets_(ss) {
     for (const row of top) {
       for (const cell of row) {
         const txt = asText_(cell);
-        const m = txt.match(/\b(UG307|RA311|RA307|UG201|UG101)\b/);
+        const m = txt.match(/\b(UG307|RA311|RA307|UG201|UG101|UG305)\b/);
         if (m && !code) {
           code = m[1];
           const t = txt.match(/(\d{2})\/(\d{2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
@@ -1234,7 +1297,7 @@ function isRowEmpty_(row) {
 /** UG307 -> RUT, CODIGO, CATALOGO, TITULO, NRC, PERIODO INSCRIPCION */
 function normalizeRamos_(t) {
   const g = colGetter_(t);
-  const out = [['RUT', 'CODIGO', 'CATALOGO', 'TITULO', 'NRC', 'PERIODO INSCRIPCION']];
+  const out = [['RUT', 'CODIGO', 'CATALOGO', 'TITULO', 'NRC', 'PERIODO INSCRIPCION', 'CREDITOS']];
   for (const r of t.rows) {
     if (isRowEmpty_(r)) continue;
     const code = g.has('CODIGO') ? g.get(r, 'CODIGO') : codeFromMateriaCurso_(g.get(r, 'MATERIA'), g.get(r, 'CURSO'));
@@ -1244,7 +1307,8 @@ function normalizeRamos_(t) {
       g.get(r, 'CATALOGO', 'PER. CATALOGO', 'PERIODO CATALOGO'),
       g.get(r, 'TITULO', 'ASIGNATURA'),
       g.get(r, 'NRC'),
-      cleanCatalog_(g.get(r, 'PERIODO INSCRIPCION'))
+      cleanCatalog_(g.get(r, 'PERIODO INSCRIPCION')),
+      g.get(r, 'CREDITOS', 'CRÉDITOS', 'CREDITO')
     ]);
   }
   return out;
@@ -1299,7 +1363,7 @@ function normalizeCumplimiento_(t) {
 /** RA307 -> RUT, CODIGO, ESTADO CURSO (APROBADO si nota >= 4,0 o APR). */
 function normalizeCapp_(t) {
   const g = colGetter_(t);
-  const out = [['RUT', 'CODIGO', 'ESTADO CURSO']];
+  const out = [['RUT', 'CODIGO', 'ESTADO CURSO', 'PERIODO CURSADO', 'NOTA']];
   for (const r of t.rows) {
     if (isRowEmpty_(r)) continue;
     const code = g.has('CODIGO') ? g.get(r, 'CODIGO') : codeFromMateriaCurso_(g.get(r, 'MATERIA'), g.get(r, 'CURSO'));
@@ -1309,7 +1373,7 @@ function normalizeCapp_(t) {
       const n = toNumberStrict_(nota.replace(',', '.'));
       estado = (nota === 'APR' || (!isNaN(n) && n >= 4)) ? 'APROBADO' : 'REPROBADO';
     }
-    out.push([g.get(r, 'RUT'), cleanCode_(code), estado]);
+    out.push([g.get(r, 'RUT'), cleanCode_(code), estado, cleanCatalog_(g.get(r, 'PERIODO CURSADO')), asText_(g.get(r, 'NOTA')).trim()]);
   }
   return out;
 }
@@ -1317,7 +1381,7 @@ function normalizeCapp_(t) {
 /** UG201 -> NRC, CODIGO, LISTA CRUZADA, SECC., TIPO, PERIODO */
 function normalizeNrc_(t) {
   const g = colGetter_(t);
-  const out = [['NRC', 'CODIGO', 'LISTA CRUZADA', 'SECC.', 'TIPO', 'PERIODO', 'CUPOS', 'INSCRITOS', 'TITULO', 'HORARIO', 'INICIO', 'FIN', 'SALA', 'CAPACIDAD SALA']];
+  const out = [['NRC', 'CODIGO', 'LISTA CRUZADA', 'SECC.', 'TIPO', 'PERIODO', 'CUPOS', 'INSCRITOS', 'TITULO', 'HORARIO', 'INICIO', 'FIN', 'SALA', 'CAPACIDAD SALA', 'CREDITOS']];
   const hasCupos = g.has('CUPOS') && g.has('INSCRITOS');
   const DAYS = [['LUNES', 'LU'], ['MARTES', 'MA'], ['MIERCOLES', 'MI'], ['MIÉRCOLES', 'MI'], ['JUEVES', 'JU'], ['VIERNES', 'VI'], ['SABADO', 'SA'], ['SÁBADO', 'SA']]
     .filter(([name]) => g.has(name));
@@ -1338,7 +1402,8 @@ function normalizeNrc_(t) {
       g.get(r, 'INICIO', 'FECHA INICIO'),
       g.get(r, 'FIN', 'FECHA FIN'),
       g.get(r, 'SALA'),
-      g.get(r, 'CAPACIDAD SALA', 'CAPACIDAD')
+      g.get(r, 'CAPACIDAD SALA', 'CAPACIDAD'),
+      g.get(r, 'CREDITO', 'CREDITOS', 'CRÉDITOS')
     ]);
   }
   return out;
@@ -1353,6 +1418,22 @@ function scheduleSlots_(r, g, days) {
     if (t) out.push(`${tipo} ${abbr} ${t}`);
   }
   return out.join('; ');
+}
+
+/** UG305 -> RUT, PGAG (columna "PROMEDIO GENERAL ACUMULADO"; se ignoran espacios dobles). */
+function normalizePromedios_(t) {
+  const norm = x => asText_(x).trim().toUpperCase().replace(/\s+/g, ' ');
+  const hdr = t.header.map(norm);
+  const cRut = hdr.indexOf('RUT');
+  const cPga = hdr.indexOf('PROMEDIO GENERAL ACUMULADO');
+  const out = [['RUT', 'PGAG']];
+  out.pgagEncontrado = cPga >= 0;
+  if (cRut < 0 || cPga < 0) return out;
+  for (const r of t.rows) {
+    if (isRowEmpty_(r)) continue;
+    out.push([r[cRut], r[cPga]]);
+  }
+  return out;
 }
 
 /**
@@ -3407,7 +3488,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v19.1)');
+  add('AUDITORÍA TOMA DE RAMOS (v20)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -4546,7 +4627,6 @@ const SOL_AUDIT_TXT_ = {
   CURSO_DE_OTRA_MENCION: 'Curso de otra mención',
   ELECTIVO_NO_PERMITIDO: 'Electivo no permitido'
 };
-const SOL_TAG_TOPE_ = 'Genera tope no declarado';
 
 const SOL_COLOR_ALERTA_ = '#fde9d9';
 const SOL_COLOR_ALERTA_FUERTE_ = '#f8cbad';
@@ -4606,6 +4686,31 @@ function analyzeSolicitudes_(ss, ctx, auditResult) {
     }
   }
 
+  // Visión global por alumno (todas sus solicitudes pendientes)
+  const porRut = new Map();
+  for (const s of sols) {
+    if (!porRut.has(s.rut)) porRut.set(s.rut, []);
+    porRut.get(s.rut).push(s);
+  }
+  for (const [rut, list] of porRut.entries()) {
+    const pend = list.filter(x => normalizeHeaderToken_(x.estado) === 'PENDIENTE' && x.resultado !== SOL_RES_.EXCLUIDA && x.resultado !== SOL_RES_.RESUELTA);
+    const conTope = pend.filter(x => x.criterios && x.criterios.topes.some(t => t.t.regulares.length));
+    const valid = pend.filter(x => x.valida);
+    const vistosA = new Set();
+    let credVal = (ctx.ramos.creditosByRut && ctx.ramos.creditosByRut.get(rut)) || 0;
+    for (const x of valid) {
+      const k = horario.asigDeCodigo(x.codigo).clave;
+      if (vistosA.has(k)) continue;
+      vistosA.add(k);
+      const c = x.criterios ? x.criterios.creditosNrc : NaN;
+      if (!isNaN(c)) credVal += c;
+    }
+    const det = pend.map(x => `${x.nrc} ${x.codigo} [${x.categoria || 'sin categoría'}] → ${x.resultado}` +
+      (x.criterios && x.criterios.tiposTope.length ? ` · tope ${x.criterios.tiposTope.join(', ')}` : '')).join('\n');
+    for (const x of list) x.global = { nSol: pend.length, nTopes: conTope.length, nValidas: valid.length, credValidas: credVal, detalle: det };
+  }
+
+
   // Un alumno con solicitudes válidas en varios NRC de la misma asignatura
   const porAsig = new Map();
   for (const s of sols) {
@@ -4656,6 +4761,9 @@ function analyzeSolicitudes_(ss, ctx, auditResult) {
   };
 }
 
+/** Par de tipos de reunión sin orden: "AYUD-CLAS" y "CLAS-AYUD" -> "AYUD-CLAS". */
+function parTope_(a, b) { return [asText_(a), asText_(b)].sort().join('-'); }
+
 function readSolicitudesConfig_(general) {
   const raw = general.raw || new Map();
   const get = (k, def) => (raw.has(k) && raw.get(k) !== '') ? raw.get(k) : def;
@@ -4665,7 +4773,15 @@ function readSolicitudesConfig_(general) {
     umbralTopes: num('SOL_UMBRAL_TOPES', 2),
     resueltaPorAsignatura: /^S/i.test(get('SOL_RESUELTA_POR_ASIGNATURA', 'NO')),
     tiposEvaluacion: new Set(splitList_(get('SOL_TIPOS_EVALUACION', 'EXAM,PRBA,EXON')).map(x => x.toUpperCase())),
-    tiposIgnorados: new Set(splitList_(get('SOL_TIPOS_IGNORADOS', 'SOBR')).map(x => x.toUpperCase()))
+    tiposIgnorados: new Set(splitList_(get('SOL_TIPOS_IGNORADOS', 'SOBR')).map(x => x.toUpperCase())),
+    tiposTope: new Set(splitList_(get('SOL_TIPOS_TOPE', 'CLAS,AYUD,LABT')).map(x => x.toUpperCase())),
+    topesPermitidos: new Set(asText_(get('SOL_TOPES_PERMITIDOS', 'AYUD-AYUD,CLAS-AYUD,LABT-AYUD,LABT-CLAS,LABT-LABT'))
+      .split(/[,;|]+/).map(x => x.split('-').map(y => y.trim().toUpperCase())).filter(x => x.length === 2 && x[0] && x[1])
+      .map(x => parTope_(x[0], x[1]))),
+    topesPermitidosTxt: asText_(get('SOL_TOPES_PERMITIDOS', 'AYUD-AYUD,CLAS-AYUD,LABT-AYUD,LABT-CLAS,LABT-LABT')).split(/[,;|]+/).map(x => x.trim()).filter(Boolean).join(', '),
+    maxCreditos: num('SOL_MAX_CREDITOS', 33),
+    maxCreditosExceso: num('SOL_MAX_CREDITOS_EXCESO', 36),
+    pgagMinTope: num('SOL_PGAG_MIN_TOPE', 5.3)
   };
 }
 
@@ -4839,66 +4955,25 @@ function validarSolicitud_(s, ctx, horario, codigosValidos, cfg) {
     }
   }
 
-  // 5) Horario: el NRC solicitado contra su carga inscrita
+  // 5) Tope declarado (contexto para SOLICITUDES_TOPES; no decide el resultado)
   if (esSolicitudTope_(s)) {
     const mm = s.error.match(/NRC\s*(\d+)/i);
-    let nrc2 = mm ? cleanNrc_(mm[1]) : '';
-    let origen = 'Error del sistema';
-    if (!nrc2) {
-      const cand = topesConCarga_(s, inscritos, horario, asig, new Set())
-        .sort((x, y) => y.t.regulares.length - x.t.regulares.length)[0];
-      if (cand) { nrc2 = cand.nrc; origen = 'Inferido desde carga inscrita (UG307)'; }
-    }
+    const nrc2 = mm ? cleanNrc_(mm[1]) : '';
     if (nrc2) {
       const inf2 = horario.nrc.get(nrc2);
-      const t = calcularTopeSol_(horario, s.nrcEfectivo, nrc2);
-      s.declarado = { nrc: nrc2, info: inf2, t, origen, inscrito: inscritos.has(nrc2) };
-      if (inf2 && !inf2.valido) {
-        s.observaciones.push(`Asignatura en conflicto ${inf2.codigo} no está en UG307 ni en ningún plan de estudios`);
+      s.declarado = { nrc: nrc2, info: inf2, t: calcularTopeSol_(horario, s.nrcEfectivo, nrc2), origen: 'Error del sistema', inscrito: inscritos.has(nrc2) };
+      if (!inscritos.has(nrc2) && s.solicitados.has(nrc2)) {
+        s.observaciones.push(`El NRC en conflicto ${nrc2} también lo pide en otra solicitud: se pueden aprobar ambas solo si el tope es de un tipo permitido`);
       }
-      const sinTope = x => !x.regulares.length && !x.evaluaciones.length;
-      if (inscritos.has(nrc2)) {
-        if (sinTope(t)) s.observaciones.push(`El tope declarado con NRC ${nrc2} no existe en el horario actual (UG201)`);
-      } else if (s.solicitados.has(nrc2)) {
-        s.observaciones.push(`El NRC en conflicto ${nrc2} también lo pide en otra solicitud: el tope es entre dos solicitudes` +
-          (sinTope(t) ? ' (no hay tope en el horario actual)' : ''));
-      } else {
-        // ¿Se cambió a otra sección de la asignatura en conflicto?
-        const otras = inf2 ? horario.asigDeCodigo(inf2.codigo).nrcs.filter(n => n !== nrc2 && inscritos.has(n)) : [];
-        if (otras.length) {
-          const partes = otras.map(n => {
-            const tt = calcularTopeSol_(horario, s.nrcEfectivo, n);
-            return sinTope(tt) ? `sin tope con NRC ${n}` : `tope con NRC ${n} [${etiquetaTopeSol_(tt)}]`;
-          });
-          s.declarado.actual = otras;
-          s.observaciones.push(`Declaró NRC ${nrc2}, pero hoy está inscrito en NRC ${otras.join(', ')} de esa asignatura: ${partes.join('; ')}`);
-        } else {
-          s.observaciones.push(`No está inscrito en la asignatura en conflicto (NRC ${nrc2}): el tope ya no aplica`);
-        }
-      }
-    } else {
-      s.observaciones.push('Solicitud de tope sin NRC en conflicto identificable');
     }
   }
 
-  // El tope declarado cubre cualquier NRC de la asignatura en conflicto
-  const excluir = new Set();
-  if (s.declarado) {
-    excluir.add(s.declarado.nrc);
-    if (s.declarado.info) for (const n of horario.asigDeCodigo(s.declarado.info.codigo).nrcs) excluir.add(n);
-  }
-  const topes = topesConCarga_(s, inscritos, horario, asig, excluir);
-  s.topesCarga = topes.map(x => `${x.nrc} ${x.info ? x.info.titulo : ''} [${etiquetaTopeSol_(x.t)}]`).join('\n');
-  const reg = topes.filter(x => x.t.regulares.length);
-  const ev = topes.filter(x => !x.t.regulares.length && x.t.evaluaciones.length);
-  if (reg.length) {
-    s.motivosNoValida.push(`${SOL_TAG_TOPE_} con ` +
-      reg.map(x => `NRC ${x.nrc} ${x.info ? x.info.titulo : ''} (${x.t.regulares.map(fmtSesionSol_).join('; ')})`).join(' | '));
-    s.tags.push(SOL_TAG_TOPE_);
-  }
-  if (ev.length) {
-    s.observaciones.push('Tope solo en evaluaciones con ' +
-      ev.map(x => `NRC ${x.nrc} (${x.t.evaluaciones.map(fmtSesionSol_).join('; ')})`).join(' | '));
+  // 6) Criterios de excepción, con su toma de ramos real (UG307) y el NRC pedido
+  const ev = evaluarCriteriosSol_(s, ctx, horario, inscritos, asig, info, cfg);
+  s.criterios = ev;
+  if (!s.declarado && ev.topes.length) {
+    const t0 = ev.topes[0];
+    s.declarado = { nrc: t0.nrc, info: t0.info, t: t0.t, origen: 'Carga inscrita (UG307)', inscrito: true };
   }
 
   if (!info) s.observaciones.push('NRC no encontrado en UG201');
@@ -4906,6 +4981,116 @@ function validarSolicitud_(s, ctx, horario, codigosValidos, cfg) {
   if (s.motivosNoValida.length) fijar(SOL_RES_.NO_VALIDA);
   else fijar(s.observaciones.length ? SOL_RES_.VALIDA_OBS : SOL_RES_.VALIDA);
   s.valida = s.resultado === SOL_RES_.VALIDA || s.resultado === SOL_RES_.VALIDA_OBS;
+}
+
+/**
+ * Criterios para la evaluación de excepciones (toma de ramos), con la carga real:
+ *  - Topes con la carga inscrita (solo SOL_TIPOS_TOPE y evaluaciones):
+ *    combinación no permitida (ej. CLAS-CLAS) -> NO VÁLIDA; evaluaciones -> NO VÁLIDA;
+ *    con tope permitido: sin reprobados en el semestre anterior y créditos <= máximo
+ *    (o PGAG >= mínimo).
+ *  - Créditos sobre el máximo: hasta el máximo de exceso y todo aprobado el último año.
+ *  - NRC lleno: si hay otra sección del mismo código con cupos y sin tope con su
+ *    carga, la solicitud no se acoge.
+ * Agrega a s.motivosNoValida / s.tags / s.observaciones y devuelve el detalle.
+ */
+function evaluarCriteriosSol_(s, ctx, horario, inscritos, asig, info, cfg) {
+  const out = { topes: [], tiposTope: [], creditosInscritos: 0, creditosNrc: NaN, creditosTotal: NaN, pgag: null,
+    reprobAnterior: [], reprobAnio: [], alternativa: '', hayTopePermitido: false };
+  const nope = (tag, txt) => { s.motivosNoValida.push(txt); s.tags.push(tag); };
+  const sem = periodosAnteriores_(ctx.period);
+
+  // --- Topes con la carga inscrita (otras asignaturas) ---
+  const topes = topesConCarga_(s, inscritos, horario, asig, new Set());
+  out.topes = topes;
+  s.topesCarga = topes.map(x => `${x.nrc} ${x.info ? x.info.titulo : ''} [${etiquetaTopeSol_(x.t)}]`).join('\n');
+  const noPermitidos = [], evals = [], permitidos = [];
+  for (const x of topes) {
+    for (const r of x.t.regulares) {
+      out.tiposTope.push(`${r.tipoA}-${r.tipoB}`);
+      (cfg.topesPermitidos.has(parTope_(r.tipoA, r.tipoB)) ? permitidos : noPermitidos).push({ x, r });
+    }
+    for (const r of x.t.evaluaciones) evals.push({ x, r });
+  }
+  out.tiposTope = unique_(out.tiposTope);
+  const fmt = list => unique_(list.map(o => `NRC ${o.x.nrc} ${o.x.info ? o.x.info.titulo : ''} (${fmtSesionSol_(o.r)})`)).join(' | ');
+  if (noPermitidos.length) nope('Tope no permitido (ej. CLAS-CLAS)',
+    `Tope no permitido: ${fmt(noPermitidos)}. Solo se aceptan ${cfg.topesPermitidosTxt}.`);
+  if (evals.length) nope('Tope de evaluaciones', `Tope de evaluaciones: ${fmt(evals)}.`);
+  out.hayTopePermitido = permitidos.length > 0;
+
+  // --- Créditos, PGAG y reprobados ---
+  out.creditosInscritos = (ctx.ramos.creditosByRut && ctx.ramos.creditosByRut.get(s.rut)) || 0;
+  const infE = horario.nrc.get(s.nrcEfectivo) || info;
+  out.creditosNrc = infE && infE.creditos !== undefined ? infE.creditos : NaN;
+  out.creditosTotal = isNaN(out.creditosNrc) ? NaN : out.creditosInscritos + out.creditosNrc;
+  out.pgag = ctx.pgagByRut && ctx.pgagByRut.has(s.rut) ? ctx.pgagByRut.get(s.rut) : null;
+  const reps = ctx.reprobadosByRut ? (ctx.reprobadosByRut.get(s.rut) || []) : [];
+  out.reprobAnterior = reps.filter(r => r.per === sem.anterior);
+  out.reprobAnio = reps.filter(r => sem.anio.indexOf(r.per) !== -1);
+  const fmtRep = list => list.map(r => `${r.code} (${r.per}, ${r.nota})`).join(', ');
+  const sobreMax = !isNaN(out.creditosTotal) && out.creditosTotal > cfg.maxCreditos;
+
+  if (out.hayTopePermitido) {
+    if (out.reprobAnterior.length) nope(`Tope: reprobó en ${sem.anterior}`, `Tope: reprobó asignaturas en ${sem.anterior}: ${fmtRep(out.reprobAnterior)}.`);
+    else if (!ctx.hasCapp) s.observaciones.push(`Tope: sin RA307 no se pudo verificar reprobados de ${sem.anterior}`);
+    if (sobreMax) {
+      if (out.pgag === null) s.observaciones.push(`Tope con ${out.creditosTotal} créditos (> ${cfg.maxCreditos}): sin PGAG en UG305, revisar`);
+      else if (out.pgag < cfg.pgagMinTope) nope(`Tope: excede ${cfg.maxCreditos} créditos sin PGAG >= ${cfg.pgagMinTope}`,
+        `Tope: quedaría con ${out.creditosTotal} créditos (> ${cfg.maxCreditos}) y su PGAG es ${out.pgag.toFixed(2)} (< ${cfg.pgagMinTope}).`);
+      else s.observaciones.push(`Tope con ${out.creditosTotal} créditos: se acepta por PGAG ${out.pgag.toFixed(2)} >= ${cfg.pgagMinTope}`);
+    }
+    // ¿Existe otra sección del curso pedido sin tope y con cupos? (criterios, III.1)
+    const alt = seccionCompatible_(s, horario, inscritos, asig, infE);
+    if (alt) s.observaciones.push(`Existe otra sección del curso sin tope y con cupos: NRC ${alt} (evaluar antes de autorizar el tope)`);
+  }
+
+  if (sobreMax) {
+    if (out.creditosTotal > cfg.maxCreditosExceso) nope(`Excede ${cfg.maxCreditosExceso} créditos`,
+      `Quedaría con ${out.creditosTotal} créditos: supera el máximo de ${cfg.maxCreditosExceso}.`);
+    if (out.reprobAnio.length) nope('Exceso de créditos: reprobó en el último año',
+      `Exceso de créditos (${out.creditosTotal}): reprobó asignaturas en el último año académico (${sem.anio.join(' y ')}): ${fmtRep(out.reprobAnio)}.`);
+    else if (!ctx.hasCapp) s.observaciones.push('Exceso de créditos: sin RA307 no se pudo verificar reprobados del último año');
+  }
+
+  // --- NRC lleno: ¿otra sección compatible con cupos? ---
+  if (infE && infE.cupos > 0 && infE.inscritos >= infE.cupos) {
+    const alt = seccionCompatible_(s, horario, inscritos, asig, infE);
+    if (alt) {
+      out.alternativa = alt;
+      nope('Sección cerrada: hay sección compatible con cupos',
+        `NRC ${infE.nrc} lleno, pero la sección NRC ${alt} del mismo curso tiene cupos y no tiene tope con su carga: inscribirse ahí.`);
+    }
+  }
+  if (isNaN(out.creditosTotal)) s.observaciones.push('Sin créditos del NRC en UG201: no se evaluó el máximo de créditos');
+  return out;
+}
+
+/** Semestre anterior y último año académico (dos semestres regulares anteriores) de un período. */
+function periodosAnteriores_(period) {
+  const y = Number(asText_(period).slice(0, 4)), t = asText_(period).slice(4);
+  const anterior = t === '10' ? `${y - 1}20` : `${y}10`;
+  const previo = t === '10' ? `${y - 1}10` : `${y - 1}20`;
+  return { anterior, anio: [previo, anterior] };
+}
+
+/**
+ * Otra sección (mismo código que el NRC efectivo, fuera de su lista cruzada) con cupos
+ * libres y sin tope regular con la carga inscrita del alumno. Devuelve el NRC o ''.
+ */
+function seccionCompatible_(s, horario, inscritos, asig, infE) {
+  if (!infE) return '';
+  const carga = Array.from(inscritos).filter(n => asig.nrcs.indexOf(n) === -1);
+  const cands = asig.nrcs
+    .map(n => horario.nrc.get(n))
+    .filter(x => x && x.nrc !== infE.nrc && x.codigo === infE.codigo && (!infE.lc || x.lc !== infE.lc) && x.cupos - x.inscritos > 0)
+    .sort((a, b) => (b.cupos - b.inscritos) - (a.cupos - a.inscritos));
+  for (const x of cands) {
+    if (!x.sesiones.length) continue;
+    const choca = carga.some(n => calcularTopeSol_(horario, x.nrc, n).regulares.length > 0);
+    if (!choca) return x.nrc;
+  }
+  return '';
 }
 
 /** Topes entre el NRC efectivo y los NRC inscritos del alumno (otras asignaturas). */
@@ -5017,6 +5202,7 @@ function buildHorarioIndex_(table, ctx, codigosValidos, cfg) {
         lc: asText_(get(r, 'LISTA CRUZADA')).trim(),
         cupos: isNaN(cup) ? 0 : cup,
         inscritos: ins307.get(n) || 0,
+        creditos: toNumberStrict_(get(r, 'CREDITOS')),
         valido: codigosValidos.has(codigo),
         sesiones: []
       };
@@ -5032,6 +5218,7 @@ function buildHorarioIndex_(table, ctx, codigosValidos, cfg) {
       if (!m) continue;
       const tipo = m[1].toUpperCase();
       if (cfg.tiposIgnorados.has(tipo)) continue;
+      if (!cfg.tiposTope.has(tipo) && !cfg.tiposEvaluacion.has(tipo)) continue;   // tipos no contemplados en los criterios
       info.sesiones.push({
         tipo, dia: SOL_DIA_ABBR_[m[2]] || m[2],
         ini: +m[3] * 60 + +m[4], fin: +m[5] * 60 + +m[6],
@@ -5276,7 +5463,16 @@ function writeSolicitudesOutputs_(ss, sol) {
         s.declarado ? etiquetaTopeSol_(s.declarado.t) : '',
         s.declarado ? s.declarado.t.regulares.concat(s.declarado.t.evaluaciones).map(fmtSesionSol_).join('\n') : '',
         s.topesCarga,
-        s.auditoria.estado, s.auditoria.detalle, s.casosAlumno, s.motivo
+        s.auditoria.estado, s.auditoria.detalle, s.casosAlumno, s.motivo,
+        s.criterios ? s.criterios.creditosInscritos : '',
+        s.criterios && !isNaN(s.criterios.creditosTotal) ? s.criterios.creditosTotal : '',
+        s.criterios && s.criterios.pgag !== null ? Math.round(s.criterios.pgag * 100) / 100 : '',
+        s.criterios ? s.criterios.reprobAnterior.map(r => `${r.code} (${r.nota})`).join(', ') : '',
+        s.criterios ? s.criterios.reprobAnio.map(r => `${r.code} (${r.per}, ${r.nota})`).join(', ') : '',
+        s.criterios ? s.criterios.tiposTope.join(', ') : '',
+        s.criterios ? s.criterios.alternativa : '',
+        s.global ? s.global.nSol : '', s.global ? s.global.nTopes : '', s.global ? s.global.nValidas : '',
+        s.global ? s.global.credValidas : '', s.global ? s.global.detalle : ''
       ]
     }));
   const shVal = writeSolTable_(ss, SH.OUT_SOL_VALID,
@@ -5284,9 +5480,13 @@ function writeSolicitudesOutputs_(ss, sol) {
       'RESULTADO', 'MOTIVOS NO VALIDA', 'OBSERVACIONES', 'NRC EFECTIVO (DONDE SE AUTORIZARIA)',
       'NRC EN CONFLICTO DECLARADO', 'ASIGNATURA EN CONFLICTO', 'TIPO DE TOPE DECLARADO (SOLICITADA-CONFLICTO)', 'DETALLE TOPE DECLARADO',
       'OTROS TOPES CON SU CARGA INSCRITA',
-      'AUDITORIA NRC SOLICITADO', 'DETALLE AUDITORIA', 'CASOS ABIERTOS DEL ALUMNO (INSCRITOS)', 'MOTIVO DEL ALUMNO'],
-    val, { 2: 200, 8: 200, 11: 170, 12: 380, 13: 320, 16: 200, 17: 170, 18: 280, 19: 280, 21: 320, 22: 280, 23: 420 },
-    [12, 13, 18, 19, 21, 22, 23]);
+      'AUDITORIA NRC SOLICITADO', 'DETALLE AUDITORIA', 'CASOS ABIERTOS DEL ALUMNO (INSCRITOS)', 'MOTIVO DEL ALUMNO',
+      'CREDITOS INSCRITOS', 'CREDITOS CON ESTA SOLICITUD', 'PGAG (UG305)', 'REPROBADOS SEMESTRE ANTERIOR', 'REPROBADOS ULTIMO AÑO ACADEMICO',
+      'TIPOS DE TOPE CON SU CARGA', 'SECCION COMPATIBLE CON CUPOS (NRC)',
+      'SOLICITUDES PENDIENTES DEL ALUMNO', 'TOPES PEDIDOS POR EL ALUMNO', 'SOLICITUDES VALIDAS DEL ALUMNO',
+      'CREDITOS SI SE APRUEBAN TODAS SUS VALIDAS', 'DETALLE SOLICITUDES DEL ALUMNO'],
+    val, { 2: 200, 8: 200, 11: 170, 12: 380, 13: 320, 16: 200, 17: 170, 18: 280, 19: 280, 21: 320, 22: 280, 23: 420, 27: 200, 28: 220, 29: 140, 34: 380 },
+    [12, 13, 18, 19, 21, 22, 23, 27, 28, 34]);
   const cRes = 11;
   val.forEach((r, i) => {
     const color = SOL_RES_COLOR_[r.resultado];
@@ -5616,9 +5816,12 @@ function rcDatos_(ss, general) {
     else { s._acc = `Sin cupo: aprobar solo si se amplía (NRC ${s._ne}, ver hoja 6)`; s._o = 2; }
   });
   pend.sort((a, b) => a._o - b._o || asText_(a.CODIGO).localeCompare(asText_(b.CODIGO)) || a._ne.localeCompare(b._ne) || asText_(a.RUT).localeCompare(asText_(b.RUT)));
+  const credTxt = s => { const a = asText_(s['CREDITOS INSCRITOS']), b = asText_(s['CREDITOS CON ESTA SOLICITUD']); return a || b ? `${a} → ${b}` : ''; };
   const sol = pend.map((s, i) => [i + 1, s._acc, asText_(s.RUT), rcTitle_(s.NOMBRE), s.CARRERA, s.CATEGORIA, s.ASIGNATURA, s.CODIGO,
     rcNrc_(s['NRC SOLICITADO']), s._val ? s._ne : '', s._cupo, rcTitle_(s.RESULTADO).replace('Válida Con', 'Válida con').replace('No Válida', 'No válida'),
-    s['MOTIVOS NO VALIDA'], s.OBSERVACIONES, s['MOTIVO DEL ALUMNO'], '', 'Pendiente', '', '']);
+    s['MOTIVOS NO VALIDA'], s.OBSERVACIONES, credTxt(s), asText_(s['PGAG (UG305)']), asText_(s['TIPOS DE TOPE CON SU CARGA']),
+    asText_(s['SOLICITUDES PENDIENTES DEL ALUMNO']) ? `${s['SOLICITUDES PENDIENTES DEL ALUMNO']} solicitudes · ${s['TOPES PEDIDOS POR EL ALUMNO']} con tope · ${s['SOLICITUDES VALIDAS DEL ALUMNO']} válidas` : '',
+    s['DETALLE SOLICITUDES DEL ALUMNO'], s['MOTIVO DEL ALUMNO'], '', 'Pendiente', '', '']);
 
   /* 6 CUPOS · C */
   const altNrc = new Map(solNrc.map(r => [rcNrc_(r['NRC EFECTIVO']), asText_(r['ALTERNATIVA (CUPOS CRITICOS)'])]));
@@ -5877,10 +6080,13 @@ function generarReporteCierre_(ss, general) {
     'Solo solicitudes en estado "Pendiente". "Aprobar en NRC X": hay cupo y la auditoría la valida (si el NRC autorizado difiere del solicitado, el alumno pidió el código de otro plan). ' +
     '"Priorizar": hay menos cupos que solicitudes. "Sin cupo": aprobar solo si se decide ampliar (hoja 6, tabla C). "Rechazar": ver el motivo.', 14);
   const sCols = ['N°', 'Acción sugerida', 'RUT', 'Nombre', 'Carrera', 'Categoría', 'Asignatura', 'Código', 'NRC solicitado', 'NRC donde se autoriza',
-    'Cupos tras correcciones', 'Resultado auditoría', 'Motivo de rechazo', 'Observaciones de la auditoría', 'Motivo del alumno', 'Responsable', 'Estado en Banner', 'Fecha', 'Comentario'];
-  const bS = rcBlock_(sh, HR, sCols, D.sol, { widths: [5, 30, 11, 26, 8, 15, 28, 10, 10, 11, 22, 14, 40, 40, 45, 14, 14, 11, 28],
+    'Cupos tras correcciones', 'Resultado auditoría', 'Motivo de rechazo', 'Observaciones de la auditoría',
+    'Créditos (inscritos → con la solicitud)', 'PGAG', 'Tipo de tope con su carga', 'Solicitudes del alumno', 'Detalle de sus solicitudes',
+    'Motivo del alumno', 'Responsable', 'Estado en Banner', 'Fecha', 'Comentario'];
+  const bS = rcBlock_(sh, HR, sCols, D.sol, { widths: [5, 30, 11, 26, 8, 15, 28, 10, 10, 11, 22, 14, 40, 40, 13, 7, 14, 22, 40, 45, 14, 14, 11, 28],
     inputs: ['Responsable', 'Estado en Banner', 'Fecha', 'Comentario'],
-    wrap: ['Acción sugerida', 'Asignatura', 'Motivo de rechazo', 'Observaciones de la auditoría', 'Motivo del alumno', 'Nombre', 'Cupos tras correcciones'],
+    wrap: ['Acción sugerida', 'Asignatura', 'Motivo de rechazo', 'Observaciones de la auditoría', 'Motivo del alumno', 'Nombre', 'Cupos tras correcciones',
+      'Solicitudes del alumno', 'Detalle de sus solicitudes'],
     valid: { 'Estado en Banner': ['Pendiente', 'Aprobada', 'Rechazada', 'En espera'] }, status: ['Estado en Banner'], filter: true, freeze: true, height: 60 });
   if (D.sol.length) {
     const ac = bS.letter('Acción sugerida'), rg = sh.getRange(bS.r0, bS.col('Acción sugerida'), D.sol.length, 1);
