@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v20.2 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v21 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -27,6 +27,19 @@
  *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
  *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
  *   homologación por carrera).
+ *
+ * Novedades v21:
+ *   - Hoja HORARIO (horario de la Facultad, con evaluaciones que no están en el
+ *     UG201): si existe, manda sobre el UG201 para calcular topes en solicitudes
+ *     especiales y en la compatibilidad de alternativas. Un NRC sin fila propia
+ *     toma el horario de otro NRC de su lista cruzada. "LAB/TALLER" = LABT.
+ *   - Hoja DISCREPANCIAS HORARIO: diferencias de clases/ayudantías/laboratorios,
+ *     fechas, evaluaciones, NRC que están en una fuente y no en la otra y
+ *     secciones por crear, marcando las que afectan solicitudes. Resumen en RESUMEN.
+ *   - Parámetro nuevo: HOJA_HORARIO (nombre de la hoja, por defecto HORARIO).
+ *   - "Tope de evaluaciones" (NO VÁLIDA) es solo evaluación contra evaluación.
+ *     Una prueba que coincide con una clase/ayudantía/laboratorio de otro curso
+ *     queda como observación para revisar.
  *
  * Novedades v20.1:
  *   - Reporte de cierre: se crea con configuración regional en_US mientras se
@@ -247,6 +260,7 @@ const SH = {
   OUT_SOL_VALID: 'SOLICITUDES_VALIDACION',
   OUT_SOL_NRC: 'SOLICITUDES_POR_NRC',
   OUT_SOL_TOPES: 'SOLICITUDES_TOPES',
+  OUT_HORARIO_DISC: 'DISCREPANCIAS HORARIO',
   OUT_ESTADO_NRC: 'ESTADO NRC TRAS AUDITORIA',
   OUT_ESTADO_CURSOS: 'ESTADO CURSOS TRAS AUDITORIA',
 
@@ -314,6 +328,7 @@ DEFAULT_CFG[SH.CFG_GENERAL] = [
   ['REPORTE_CIERRE_PRIMER_ANO', 'ING1102, ING1103, ING1105, ING1106, ING1107, ING1108, ING1400', 'Códigos de primer año: en BAJA INSCRIPCIÓN se informan sin acción (se completan con los novatos).'],
   ['REPORTE_CIERRE_GENERADO', '', 'Lo completa el script con el enlace del reporte creado automáticamente. Borrar para que se cree otro en la próxima ejecución.'],
   ['SOL_TIPOS_IGNORADOS', 'SOBR', 'Tipos de reunión del UG201 que no se consideran al calcular topes'],
+  ['HOJA_HORARIO', 'HORARIO', 'Hoja con el horario de la Facultad (incluye evaluaciones). Si existe, manda sobre el UG201 para calcular topes; las diferencias se informan en DISCREPANCIAS HORARIO'],
   ['SOL_TIPOS_TOPE', 'CLAS,AYUD,LABT', 'Tipos de reunión regulares que cuentan para topes (los demás, salvo evaluaciones, se ignoran)'],
   ['SOL_TOPES_PERMITIDOS', 'AYUD-AYUD,CLAS-AYUD,LABT-AYUD,LABT-CLAS,LABT-LABT', 'Combinaciones de tope que se pueden autorizar (en cualquier orden). Las demás (ej. CLAS-CLAS) y los topes de evaluaciones dejan la solicitud NO VÁLIDA'],
   ['SOL_MAX_CREDITOS', 33, 'Máximo regular de créditos inscritos'],
@@ -532,6 +547,7 @@ function ejecutarAuditoria() {
     writeBajasOutput_(ss, bajas);
     completarSolicitudesConCupos_(result.solicitudes, cupos, ctx);
     writeSolicitudesOutputs_(ss, result.solicitudes);
+    writeDiscrepanciasHorario_(ss, result.solicitudes);
     const estado = analyzeEstadoTrasAuditoria_(ctx, result);
     writeEstadoOutputs_(ss, estado);
 
@@ -3495,7 +3511,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v20.2)');
+  add('AUDITORÍA TOMA DE RAMOS (v21)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -3601,6 +3617,8 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   blank();
 
   for (const r of solicitudesResumenRows_(result.solicitudes)) add(...r);
+  blank();
+  for (const r of horarioResumenRows_(result.solicitudes)) add(...r);
   blank();
 
   for (const r of estadoResumenRows_(estado, ctx)) add(...r);
@@ -4662,7 +4680,8 @@ function analyzeSolicitudes_(ss, ctx, auditResult) {
   const catalogByRut = new Map();
   for (const r of ctx.ramos.rows) if (r.catalog && !catalogByRut.has(r.rut)) catalogByRut.set(r.rut, r.catalog);
 
-  const horario = buildHorarioIndex_(ctx.nrcData, ctx, codigosValidos, cfg);
+  const hf = readHorarioFacultad_(ss, ctx.general, cfg);
+  const horario = buildHorarioIndex_(ctx.nrcData, ctx, codigosValidos, cfg, hf);
   const sols = readSolicitudes_(found.sheet, found.headerRow);
   const audit = auditarSolicitudes_(ctx, sols, catalogByRut);
 
@@ -4692,6 +4711,20 @@ function analyzeSolicitudes_(ss, ctx, auditResult) {
       alerts.push(['SOLICITUD NRC SIN UG201', s.nrc, `RUT ${s.rutRaw}: el NRC solicitado no está en el UG201 del período ${ctx.period}.`]);
     }
   }
+
+  // Discrepancias de horario que afectan solicitudes (NRC pedido, efectivo o de la carga del alumno)
+  const nrcRelevantes = new Set();
+  for (const s of sols) {
+    nrcRelevantes.add(s.nrc); if (s.nrcEfectivo) nrcRelevantes.add(s.nrcEfectivo);
+    for (const n of (ctx.ramos.nrcsByRut.get(s.rut) || [])) nrcRelevantes.add(n);
+  }
+  let discAfectan = 0;
+  for (const d of (horario.discrepancias || [])) {
+    d.afecta = d.nrc && nrcRelevantes.has(d.nrc) ? 'SÍ' : (d.nrc ? 'NO' : '-');
+    if (d.afecta === 'SÍ' && HORARIO_DISC_ORDEN_.indexOf(d.tipo) <= 4) discAfectan++;
+  }
+  if (discAfectan) alerts.push(['HORARIO Y UG201 CON DIFERENCIAS', discAfectan,
+    `${discAfectan} discrepancia(s) entre HORARIO y UG201 en NRC de solicitudes o de la carga de los solicitantes (se usó HORARIO). Ver hoja ${SH.OUT_HORARIO_DISC}.`]);
 
   // Visión global por alumno (todas sus solicitudes pendientes)
   const porRut = new Map();
@@ -5011,19 +5044,22 @@ function evaluarCriteriosSol_(s, ctx, horario, inscritos, asig, info, cfg) {
   const topes = topesConCarga_(s, inscritos, horario, asig, new Set());
   out.topes = topes;
   s.topesCarga = topes.map(x => `${x.nrc} ${x.info ? x.info.titulo : ''} [${etiquetaTopeSol_(x.t)}]`).join('\n');
-  const noPermitidos = [], evals = [], permitidos = [];
+  const noPermitidos = [], evals = [], evalMixtos = [], permitidos = [];
   for (const x of topes) {
     for (const r of x.t.regulares) {
       out.tiposTope.push(`${r.tipoA}-${r.tipoB}`);
       (cfg.topesPermitidos.has(parTope_(r.tipoA, r.tipoB)) ? permitidos : noPermitidos).push({ x, r });
     }
-    for (const r of x.t.evaluaciones) evals.push({ x, r });
+    // Entre evaluaciones (prueba/examen vs prueba/examen) -> no se acepta.
+    // Evaluación vs clase/ayudantía/lab de otro curso -> se informa para revisar.
+    for (const r of x.t.evaluaciones) (cfg.tiposEvaluacion.has(r.tipoA) && cfg.tiposEvaluacion.has(r.tipoB) ? evals : evalMixtos).push({ x, r });
   }
   out.tiposTope = unique_(out.tiposTope);
   const fmt = list => unique_(list.map(o => `NRC ${o.x.nrc} ${o.x.info ? o.x.info.titulo : ''} (${fmtSesionSol_(o.r)})`)).join(' | ');
   if (noPermitidos.length) nope('Tope no permitido (ej. CLAS-CLAS)',
     `Tope no permitido: ${fmt(noPermitidos)}. Solo se aceptan ${cfg.topesPermitidosTxt}.`);
   if (evals.length) nope('Tope de evaluaciones', `Tope de evaluaciones: ${fmt(evals)}.`);
+  if (evalMixtos.length) s.observaciones.push(`Evaluación que coincide con clase/ayudantía/laboratorio de otro curso (revisar): ${fmt(evalMixtos)}.`);
   out.hayTopePermitido = permitidos.length > 0;
 
   // --- Créditos, PGAG y reprobados ---
@@ -5174,7 +5210,7 @@ function auditarSolicitudes_(ctx, sols, catalogByRut) {
    ..." más INICIO y FIN). Inscritos por NRC = alumnos del UG307. */
 const SOL_DIA_ABBR_ = { LU: 'LUN', MA: 'MAR', MI: 'MIE', JU: 'JUE', VI: 'VIE', SA: 'SAB', DO: 'DOM' };
 
-function buildHorarioIndex_(table, ctx, codigosValidos, cfg) {
+function buildHorarioIndex_(table, ctx, codigosValidos, cfg, hf) {
   const nrc = new Map();
   if (!table || table.length < 2) return { nrc, lcMiembros: new Map(), asigDeCodigo: c => ({ clave: c, codigos: [c], titulo: '', nrcs: [] }) };
 
@@ -5234,6 +5270,9 @@ function buildHorarioIndex_(table, ctx, codigosValidos, cfg) {
     }
   }
 
+  // Horario de la Facultad (hoja HORARIO): manda sobre el UG201
+  const ap = aplicarHorarioFacultad_(nrc, hf, ctx, codigosValidos);
+
   // Listas cruzadas (solo NRC de asignaturas presentes en UG307)
   const lcMiembros = new Map();
   for (const info of nrc.values()) {
@@ -5272,7 +5311,7 @@ function buildHorarioIndex_(table, ctx, codigosValidos, cfg) {
   }
   const asigDeCodigo = cod => porCodigo.get(cod) || { clave: cod, codigos: [cod], titulo: '', nrcs: [] };
 
-  return { nrc, lcMiembros, asigDeCodigo };
+  return { nrc, lcMiembros, asigDeCodigo, discrepancias: ap.disc, statsHorario: ap.stats, fuente: hf || { disponible: false } };
 }
 
 /* =========================
@@ -5586,6 +5625,176 @@ function solToDate_(v) {
 }
 
 /* =========================
+   HORARIO DE LA FACULTAD (v21)
+   Hoja HORARIO (CONFIG_GENERAL > HOJA_HORARIO): horario oficial de la Facultad,
+   con las evaluaciones (PRBA/EXAM) que no siempre están en el UG201.
+   Si existe, MANDA sobre el UG201 para calcular topes (solicitudes especiales y
+   compatibilidad de alternativas). Las diferencias se informan en la hoja
+   DISCREPANCIAS HORARIO.
+   Formato: fila de encabezado con NRC, LC, MATERIA, CURSO, SECC., TITULO, columnas
+   de días (Lunes..Sábado) con "H:MM-H:MM", INICIO, FIN (dd/mm/aaaa) y TIPO DE
+   REUNION. "LAB/TALLER" se lee como LABT. Filas con NRC no numérico (ej. "CREAR")
+   se informan como secciones por crear.
+========================= */
+const HORARIO_TIPO_MAP_ = { 'LAB/TALLER': 'LABT', 'LAB': 'LABT', 'TALLER': 'LABT', 'LABORATORIO': 'LABT' };
+const HORARIO_DIAS_ = { LUNES: 'LU', MARTES: 'MA', MIERCOLES: 'MI', JUEVES: 'JU', VIERNES: 'VI', SABADO: 'SA' };
+
+function readHorarioFacultad_(ss, general, cfg) {
+  const nombre = asText_(general.raw && general.raw.get('HOJA_HORARIO')).trim() || 'HORARIO';
+  const out = { disponible: false, hoja: nombre, porNrc: new Map(), crear: new Map(), tiposOtros: new Map(), filas: 0 };
+  const sh = ss.getSheetByName(nombre);
+  if (!sh || sh.getLastRow() < 2) return out;
+  const data = sh.getDataRange().getValues();
+  let hr = -1;
+  for (let i = 0; i < Math.min(40, data.length); i++) {
+    const set = new Set(data[i].map(normalizeHeaderToken_));
+    if (set.has('NRC') && set.has('TIPO DE REUNION')) { hr = i; break; }
+  }
+  if (hr < 0) return out;
+  const hdr = data[hr].map(normalizeHeaderToken_);
+  const c = n => hdr.indexOf(n);
+  const dias = Object.keys(HORARIO_DIAS_).map(d => ({ col: c(d), ab: HORARIO_DIAS_[d] })).filter(x => x.col >= 0);
+  const cNrc = c('NRC'), cTipo = c('TIPO DE REUNION'), cIni = c('INICIO'), cFin = c('FIN');
+  const cMat = c('MATERIA'), cCur = c('CURSO'), cSec = c('SECC.'), cTit = c('TITULO'), cLc = c('LC');
+  out.disponible = true;
+
+  for (const r of data.slice(hr + 1)) {
+    if (isRowEmpty_(r)) continue;
+    const rawTipo = asText_(r[cTipo]).trim().toUpperCase();
+    const tipo = HORARIO_TIPO_MAP_[rawTipo] || rawTipo;
+    const codigo = codeFromMateriaCurso_(cMat >= 0 ? r[cMat] : '', cCur >= 0 ? r[cCur] : '');
+    const nrcTxt = cleanNrc_(r[cNrc]);
+    out.filas++;
+    if (!/^\d+$/.test(nrcTxt)) {
+      const k = `${codigo} secc. ${cSec >= 0 ? asText_(r[cSec]).replace(/\.0$/, '') : ''} (${nrcTxt || 'sin NRC'})`;
+      out.crear.set(k, (out.crear.get(k) || 0) + 1);
+      continue;
+    }
+    let e = out.porNrc.get(nrcTxt);
+    if (!e) {
+      e = { nrc: nrcTxt, codigo, titulo: cTit >= 0 ? asText_(r[cTit]).trim() : '', secc: cSec >= 0 ? asText_(r[cSec]).replace(/\.0$/, '').trim() : '',
+        lc: cLc >= 0 ? asText_(r[cLc]).trim() : '', sesiones: [] };
+      out.porNrc.set(nrcTxt, e);
+    }
+    if (cfg.tiposIgnorados.has(tipo)) continue;
+    if (!cfg.tiposTope.has(tipo) && !cfg.tiposEvaluacion.has(tipo)) { incMap_(out.tiposOtros, rawTipo || '(vacío)'); continue; }
+    const dIni = cIni >= 0 ? solToDate_(r[cIni]) : null;
+    const dFin = cFin >= 0 ? solToDate_(r[cFin]) : null;
+    for (const d of dias) {
+      const m = asText_(r[d.col]).match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/);
+      if (!m) continue;
+      e.sesiones.push({ tipo, dia: SOL_DIA_ABBR_[d.ab], ini: +m[1] * 60 + +m[2], fin: +m[3] * 60 + +m[4],
+        dIni, dFin, esEval: cfg.tiposEvaluacion.has(tipo) });
+    }
+  }
+  return out;
+}
+
+/** Aplica el HORARIO sobre el índice del UG201 (manda HORARIO) y devuelve las discrepancias. */
+function aplicarHorarioFacultad_(nrcMap, hf, ctx, codigosValidos) {
+  const disc = [];
+  const stats = { nrcHorario: 0, nrcPorLc: 0, nrcSoloUg201: 0 };
+  if (!hf || !hf.disponible) return { disc, stats };
+  const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const fecha = d => d ? Utilities.formatDate(d, Session.getScriptTimeZone(), 'dd/MM/yyyy') : '';
+  const kReg = x => `${x.tipo}|${x.dia}|${x.ini}|${x.fin}`;
+  const kEv = x => `${kReg(x)}|${fecha(x.dIni)}`;
+  const txt = x => `${x.tipo} ${x.dia} ${hhmm(x.ini)}-${hhmm(x.fin)}` + (x.esEval ? ` ${fecha(x.dIni)}` : '');
+  const txtF = x => `${txt(x)} (${fecha(x.dIni)} a ${fecha(x.dFin)})`;
+  const add = (tipo, info, h, u, usa) => disc.push({ tipo, nrc: info.nrc, codigo: info.codigo, titulo: info.titulo, secc: info.secc,
+    soloHorario: h, soloUg201: u, seUsa: usa, afecta: '' });
+  const enAlcance = info => {
+    const m = asText_(info.codigo).match(/^([A-Z]+)/);
+    return m && ctx.general.prefijosIngenieria.has(m[1]) && !exclusionCategory_(ctx.excl, info.codigo);
+  };
+
+  // Lista cruzada: un NRC sin fila propia en HORARIO toma el horario de otro NRC de su LC que sí la tenga
+  const porLc = new Map();
+  for (const info of nrcMap.values()) if (info.lc && hf.porNrc.has(info.nrc)) porLc.set(info.lc, hf.porNrc.get(info.nrc));
+
+  for (const info of nrcMap.values()) {
+    let h = hf.porNrc.get(info.nrc), viaLc = false;
+    if (!h && info.lc && porLc.has(info.lc)) { h = porLc.get(info.lc); viaLc = true; }
+    if (!h) {
+      if (enAlcance(info) && info.sesiones.length) {
+        stats.nrcSoloUg201++;
+        add('NRC sin HORARIO (se usa UG201)', info, '', info.sesiones.map(txt).join('\n'), 'UG201');
+      }
+      continue;
+    }
+    if (viaLc) stats.nrcPorLc++; else stats.nrcHorario++;
+    const H = h.sesiones, U = info.sesiones;
+    // Regulares: día y hora
+    const hR = H.filter(x => !x.esEval), uR = U.filter(x => !x.esEval);
+    const hk = new Set(hR.map(kReg)), uk = new Set(uR.map(kReg));
+    const soloH = unique_(hR.filter(x => !uk.has(kReg(x))).map(txt)), soloU = unique_(uR.filter(x => !hk.has(kReg(x))).map(txt));
+    if (soloH.length || soloU.length) add('Clase/ayudantía/laboratorio distinta (día u hora)', info, soloH.join('\n'), soloU.join('\n'), 'HORARIO');
+    // Regulares: fechas de inicio y término
+    const fH = new Map(hR.map(x => [kReg(x), `${fecha(x.dIni)}-${fecha(x.dFin)}`]));
+    const difF = uR.filter(x => fH.has(kReg(x)) && fH.get(kReg(x)) !== `${fecha(x.dIni)}-${fecha(x.dFin)}`);
+    if (difF.length) {
+      add('Fechas de inicio o término distintas', info,
+        unique_(difF.map(x => txtF(hR.find(y => kReg(y) === kReg(x))))).join('\n'), unique_(difF.map(txtF)).join('\n'), 'HORARIO');
+    }
+    // Evaluaciones
+    const hE = H.filter(x => x.esEval), uE = U.filter(x => x.esEval);
+    const hek = new Set(hE.map(kEv)), uek = new Set(uE.map(kEv));
+    const eH = unique_(hE.filter(x => !uek.has(kEv(x))).map(txt)), eU = unique_(uE.filter(x => !hek.has(kEv(x))).map(txt));
+    if (eH.length) add('Evaluaciones solo en HORARIO', info, eH.join('\n'), '', 'HORARIO');
+    if (eU.length) add('Evaluaciones solo en UG201 (no se consideran)', info, '', eU.join('\n'), 'HORARIO');
+    info.sesiones = H.map(x => Object.assign({}, x));
+    info.fuenteHorario = viaLc ? `HORARIO (por LC ${info.lc})` : 'HORARIO';
+  }
+
+  // NRC del HORARIO que no están en el UG201
+  for (const h of hf.porNrc.values()) {
+    if (nrcMap.has(h.nrc)) continue;
+    nrcMap.set(h.nrc, { nrc: h.nrc, codigo: h.codigo, secc: h.secc, titulo: h.titulo, lc: h.lc, cupos: 0, inscritos: 0, creditos: NaN,
+      valido: codigosValidos.has(h.codigo), sesiones: h.sesiones.map(x => Object.assign({}, x)), fuenteHorario: 'HORARIO' });
+    add('NRC solo en HORARIO (no está en UG201)', h, h.sesiones.map(txt).join('\n'), '', 'HORARIO (sin cupos)');
+  }
+  for (const [k, n] of hf.crear.entries()) {
+    disc.push({ tipo: 'Sección por crear en HORARIO (sin NRC)', nrc: '', codigo: k.split(' ')[0], titulo: '', secc: k, soloHorario: `${n} fila(s)`, soloUg201: '', seUsa: '-', afecta: '' });
+  }
+  for (const [t, n] of hf.tiposOtros.entries()) {
+    disc.push({ tipo: 'Tipo de reunión no considerado (se ignora)', nrc: '', codigo: '', titulo: '', secc: '', soloHorario: `${t}: ${n} fila(s)`, soloUg201: '', seUsa: '-', afecta: '' });
+  }
+  return { disc, stats };
+}
+
+const HORARIO_DISC_HEADERS_ = ['TIPO DE DISCREPANCIA', 'AFECTA SOLICITUDES', 'NRC', 'CODIGO', 'TITULO', 'SECC.', 'SOLO EN HORARIO', 'SOLO EN UG201', 'SE USA'];
+const HORARIO_DISC_ORDEN_ = ['Clase/ayudantía/laboratorio distinta (día u hora)', 'Fechas de inicio o término distintas', 'NRC solo en HORARIO (no está en UG201)',
+  'NRC sin HORARIO (se usa UG201)', 'Evaluaciones solo en UG201 (no se consideran)', 'Evaluaciones solo en HORARIO', 'Sección por crear en HORARIO (sin NRC)',
+  'Tipo de reunión no considerado (se ignora)'];
+
+function writeDiscrepanciasHorario_(ss, sol) {
+  const hor = sol && sol.horario;
+  if (!hor || !hor.fuente || !hor.fuente.disponible) {
+    writeTable_(ss, SH.OUT_HORARIO_DISC, HORARIO_DISC_HEADERS_, [['Sin hoja HORARIO: los topes se calculan con el UG201']]);
+    return;
+  }
+  const ord = t => { const i = HORARIO_DISC_ORDEN_.indexOf(t); return i < 0 ? 99 : i; };
+  const rows = hor.discrepancias.slice()
+    .sort((a, b) => ord(a.tipo) - ord(b.tipo) || (a.afecta === 'SÍ' ? 0 : 1) - (b.afecta === 'SÍ' ? 0 : 1) || asText_(a.codigo).localeCompare(asText_(b.codigo)))
+    .map(d => ({ values: [d.tipo, d.afecta, d.nrc, d.codigo, d.titulo, d.secc, d.soloHorario, d.soloUg201, d.seUsa], alerta: d.afecta === 'SÍ' && ord(d.tipo) <= 4, fuerte: false }));
+  const sh = writeSolTable_(ss, SH.OUT_HORARIO_DISC, HORARIO_DISC_HEADERS_, rows.length ? rows : [{ values: ['Sin discrepancias entre HORARIO y UG201'] }],
+    { 1: 300, 2: 90, 5: 240, 7: 300, 8: 300, 9: 120 }, [1, 7, 8]);
+  paintSolAlerts_(sh, rows);
+}
+
+function horarioResumenRows_(sol) {
+  const hor = sol && sol.horario;
+  const rows = [['HORARIO PARA TOPES (hoja DISCREPANCIAS HORARIO)']];
+  if (!hor || !hor.fuente || !hor.fuente.disponible) { rows.push(['Fuente', 'UG201 (no hay hoja HORARIO)']); return rows; }
+  const st = hor.statsHorario;
+  rows.push(['Fuente', `Hoja "${hor.fuente.hoja}" (manda sobre el UG201): ${st.nrcHorario} NRC directo + ${st.nrcPorLc} por lista cruzada; ${st.nrcSoloUg201} NRC solo con UG201`]);
+  const by = new Map(), byAf = new Map();
+  for (const d of hor.discrepancias) { incMap_(by, d.tipo); if (d.afecta === 'SÍ') incMap_(byAf, d.tipo); }
+  for (const t of HORARIO_DISC_ORDEN_) if (by.has(t)) rows.push([`  ${t}`, by.get(t), `${byAf.get(t) || 0} afectan solicitudes`]);
+  return rows;
+}
+
+/* =========================
    REPORTE DE CIERRE (v19)
    Archivo nuevo en Drive (Google Sheets, y opcionalmente .xlsx) con el plan de
    acción para el equipo al cerrar la toma de ramos: qué hacer con cada alumno,
@@ -5891,6 +6100,9 @@ function rcDatos_(ss, general) {
   if (sct) alertas.push(['Alumnos con SCT corregido', sct,
     'El script descuenta cursos que cubren varias reglas del RA311. Revisar CONTROL_SCT antes de desinscribir casos que fallan solo por SCT.']);
   if (excl.length) alertas.push(['Inscripciones no auditadas (hoja EXCLUSIONES)', '', excl.join(' · ')]);
+  const discH = rcRead_(ss, SH.OUT_HORARIO_DISC).filter(r => asText_(r['AFECTA SOLICITUDES']) === 'SÍ' && HORARIO_DISC_ORDEN_.indexOf(asText_(r['TIPO DE DISCREPANCIA'])) <= 4);
+  if (discH.length) alertas.push(['Horario: diferencias entre HORARIO y UG201', discH.length,
+    `Afectan NRC de solicitudes (se usó HORARIO para los topes). Avisar a programación académica. NRC: ${unique_(discH.map(r => rcNrc_(r.NRC))).join(', ')}. Detalle en la hoja ${SH.OUT_HORARIO_DISC} del archivo de auditoría.`]);
   const ctrl = resumen.filter(r => ['FECHA LIMITE VENCIDA', 'FECHA LIMITE SIN DEFINIR', 'UG101 SIN COLUMNA DE MENCION', 'MENCIONES NO RECONOCIDAS'].indexOf(asText_(r[0])) !== -1);
   for (const r of ctrl) alertas.push([asText_(r[0]), '', asText_(r[2])]);
 
