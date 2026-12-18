@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v20 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v20.1 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -27,6 +27,12 @@
  *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
  *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
  *   homologación por carrera).
+ *
+ * Novedades v20.1:
+ *   - Reporte de cierre: las fórmulas se escriben con setFormula (sintaxis en
+ *     inglés, válida en planillas en español) y los enlaces a hojas como texto
+ *     enriquecido en vez de HYPERLINK. Antes, las fórmulas escritas con
+ *     setValues fallaban en planillas con configuración regional en español.
  *
  * Novedades v20:
  *   - Solicitudes especiales según los "Criterios para la evaluación de
@@ -3488,7 +3494,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v20)');
+  add('AUDITORÍA TOMA DE RAMOS (v20.1)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -5939,6 +5945,12 @@ function rcBlock_(sh, row, cols, rows, o) {
   return { r0, r1, col, letter: name => rcCol_(col(name)) };
 }
 
+/** Enlace a otra hoja del mismo archivo como texto enriquecido (no depende del idioma). */
+function rcLink_(rg, text, gid) {
+  rg.setRichTextValue(SpreadsheetApp.newRichTextValue().setText(text).setLinkUrl(`#gid=${gid}`).build());
+  rg.setFontColor(RC_COLOR_.link);
+}
+
 function rcCol_(n) { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
 
 function rcStatusColors_(sh, rg) {
@@ -6089,11 +6101,11 @@ function generarReporteCierre_(ss, general) {
       'Solicitudes del alumno', 'Detalle de sus solicitudes'],
     valid: { 'Estado en Banner': ['Pendiente', 'Aprobada', 'Rechazada', 'En espera'] }, status: ['Estado en Banner'], filter: true, freeze: true, height: 60 });
   if (D.sol.length) {
-    const ac = bS.letter('Acción sugerida'), rg = sh.getRange(bS.r0, bS.col('Acción sugerida'), D.sol.length, 1);
+    const rg = sh.getRange(bS.r0, bS.col('Acción sugerida'), D.sol.length, 1);
     const rules = sh.getConditionalFormatRules();
-    const f = (expr, c) => SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied(expr).setBackground(c).setRanges([rg]).build();
-    rules.push(f(`=LEFT($${ac}${bS.r0},7)="Aprobar"`, RC_COLOR_.green), f(`=LEFT($${ac}${bS.r0},8)="Rechazar"`, RC_COLOR_.red),
-      f(`=OR(LEFT($${ac}${bS.r0},3)="Sin",LEFT($${ac}${bS.r0},9)="Priorizar")`, RC_COLOR_.inputCell));
+    // Reglas por texto (sin fórmulas: no dependen del idioma de la planilla)
+    const f = (txt, c) => SpreadsheetApp.newConditionalFormatRule().whenTextStartsWith(txt).setBackground(c).setRanges([rg]).build();
+    rules.push(f('Aprobar', RC_COLOR_.green), f('Rechazar', RC_COLOR_.red), f('Sin cupo', RC_COLOR_.inputCell), f('Priorizar', RC_COLOR_.inputCell));
     sh.setConditionalFormatRules(rules);
   }
 
@@ -6165,13 +6177,18 @@ function generarReporteCierre_(ss, general) {
   const stHdr = ['Paso', 'Qué hacer', 'Hoja', 'Total', 'Hechos', 'Avance', 'Tipo', 'Responsable', 'Observaciones'];
   rcBlock_(sh, rs, stHdr, [], { inputs: ['Responsable', 'Observaciones'] });
   const gid = {}; for (const k of Object.keys(S)) gid[RC_[k]] = S[k].getSheetId();
-  const vals = steps.map((st, i) => {
-    const r = rs + 1 + i;
-    const hoja = gid[st[2]] !== undefined ? `=HYPERLINK("#gid=${gid[st[2]]}","${st[2]}")` : st[2];
-    return [st[0], st[1], hoja, st[3], st[4], st[4] ? `=IF(D${r}=0,0,E${r}/D${r})` : '', st[5], '', ''];
-  });
+  // Textos con setValues; fórmulas con setFormula (sintaxis en inglés, independiente
+  // del idioma de la planilla) y enlaces a hojas como texto enriquecido (sin fórmula).
+  const vals = steps.map(st => [st[0], st[1], st[2], '', '', '', st[5], '', '']);
   const stR = sh.getRange(rs + 1, 1, vals.length, stHdr.length);
-  stR.setValues(vals).setWrap(true).setVerticalAlignment('top').setBorder(true, true, true, true, true, true, '#bfbfbf', SpreadsheetApp.BorderStyle.SOLID);
+  stR.setNumberFormat('@').setValues(vals).setWrap(true).setVerticalAlignment('top').setBorder(true, true, true, true, true, true, '#bfbfbf', SpreadsheetApp.BorderStyle.SOLID);
+  sh.getRange(rs + 1, 4, vals.length, 3).setNumberFormat('0');
+  steps.forEach((st, i) => {
+    const r = rs + 1 + i;
+    if (gid[st[2]] !== undefined) rcLink_(sh.getRange(r, 3), st[2], gid[st[2]]);
+    if (st[3]) sh.getRange(r, 4).setFormula(st[3]);
+    if (st[4]) { sh.getRange(r, 5).setFormula(st[4]); sh.getRange(r, 6).setFormula(`=IF(D${r}=0,0,E${r}/D${r})`); }
+  });
   sh.getRange(rs + 1, 6, vals.length, 1).setNumberFormat('0%');
   sh.getRange(rs + 1, 8, vals.length, 2).setBackground(RC_COLOR_.inputCell);
   sh.getRange(rs + 1, 1, vals.length, 1).setHorizontalAlignment('center');
@@ -6196,7 +6213,9 @@ function generarReporteCierre_(ss, general) {
   ];
   rcBlock_(sh, kr + 1, ['Indicador', 'Valor', 'Comentario'].concat(['', '', '', '', '', '']).slice(0, 3), [], {});
   const kRange = sh.getRange(kr + 2, 1, kpi.length, 3);
-  kRange.setValues(kpi).setBorder(true, true, true, true, true, true, '#bfbfbf', SpreadsheetApp.BorderStyle.SOLID);
+  kRange.setValues(kpi.map(k => [k[0], typeof k[1] === 'string' && k[1].charAt(0) === '=' ? '' : k[1], k[2]]))
+    .setBorder(true, true, true, true, true, true, '#bfbfbf', SpreadsheetApp.BorderStyle.SOLID);
+  kpi.forEach((k, i) => { if (typeof k[1] === 'string' && k[1].charAt(0) === '=') sh.getRange(kr + 2 + i, 2).setFormula(k[1]); });
   sh.getRange(kr + 2, 2, kpi.length, 1).setFontWeight('bold').setHorizontalAlignment('center').setNumberFormat('#,##0');
   sh.getRange(kr + 2, 3, kpi.length, 1).setFontColor('#595959');
 
@@ -6241,7 +6260,8 @@ function generarReporteCierre_(ss, general) {
   sh.getRange(row, 2, 1, 11).merge();
   for (const [nm, de] of desc) {
     row++;
-    sh.getRange(row, 1).setFormula(`=HYPERLINK("#gid=${gid[nm]}","${nm}")`).setFontColor(RC_COLOR_.link).setFontWeight('bold');
+    rcLink_(sh.getRange(row, 1), nm, gid[nm]);
+    sh.getRange(row, 1).setFontWeight('bold');
     sh.getRange(row, 2, 1, 11).merge().setValue(de).setWrap(true);
   }
   row += 2;
