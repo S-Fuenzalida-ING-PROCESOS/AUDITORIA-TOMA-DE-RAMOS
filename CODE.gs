@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v21.1 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v21.2 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -44,6 +44,13 @@
  *     (se cuentan en RESUMEN). Se informan: clases/ayudantías/labs en otro día u
  *     hora, NRC en una sola fuente, evaluaciones del UG201 ausentes en HORARIO,
  *     secciones por crear y tipos de reunión no considerados.
+ *   - v21.2: topes con las mismas reglas del repo REVISION-TOPES-HORARIO:
+ *     · Cursos homologables (misma materia y título, distinto número de curso)
+ *       no generan tope entre sí.
+ *     · Una prueba/examen sobre una clase/ayudantía/laboratorio de otro curso
+ *       solo cuenta si está fuera del horario regular de su propio curso (si
+ *       está dentro, el tope ya aparece como clase/clase).
+ *     Aplica a solicitudes especiales, alternativas y secciones compatibles.
  *   - "Tope de evaluaciones" (NO VÁLIDA) es solo evaluación contra evaluación.
  *     Una prueba que coincide con una clase/ayudantía/laboratorio de otro curso
  *     queda como observación para revisar.
@@ -3518,7 +3525,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v21.1)');
+  add('AUDITORÍA TOMA DE RAMOS (v21.2)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -5457,16 +5464,26 @@ function analizarTopesSol_(sols, horario, cfg) {
   return rows;
 }
 
+/**
+ * Topes entre dos NRC (reglas del repo REVISION-TOPES-HORARIO):
+ *  - Cursos homologables (misma materia y título, distinto número) no tienen tope.
+ *  - Clase/clase: mismo día, horas y periodos INICIO-FIN que se cruzan.
+ *  - Evaluación/evaluación: misma fecha y horas que se cruzan.
+ *  - Evaluación/clase de otro curso: solo si la evaluación está fuera del horario
+ *    regular de su propio curso (si está dentro, ya aparece como clase/clase).
+ */
 function calcularTopeSol_(horario, nrcA, nrcB) {
   const a = horario.nrc.get(nrcA), b = horario.nrc.get(nrcB);
   const out = { regulares: [], evaluaciones: [] };
   if (!a || !b) return out;
+  if (cursosHomologables_(a, b)) return out;
   const vistos = new Set();
   for (const x of a.sesiones) {
     for (const y of b.sesiones) {
       if (x.dia !== y.dia) continue;
       if (!(x.ini < y.fin && y.ini < x.fin)) continue;
       if (x.dIni && x.dFin && y.dIni && y.dFin && !(x.dIni <= y.dFin && y.dIni <= x.dFin)) continue;
+      if (x.esEval !== y.esEval && evalEnHorarioPropio_(x.esEval ? a : b, x.esEval ? x : y)) continue;
       const reg = !x.esEval && !y.esEval;
       const fecha = reg ? null : (x.esEval ? x.dIni : y.dIni);
       const k = [x.tipo, y.tipo, x.dia, x.ini, x.fin, y.ini, y.fin, fecha ? fecha.getTime() : ''].join('|');
@@ -5481,6 +5498,20 @@ function calcularTopeSol_(horario, nrcA, nrcB) {
     }
   }
   return out;
+}
+
+/** Misma materia (letras del código) y mismo título, distinto número de curso. */
+function cursosHomologables_(a, b) {
+  if (!a || !b || a.codigo === b.codigo) return false;
+  const mat = c => (asText_(c).match(/^[A-Z]+/) || [''])[0];
+  const ta = normalizeTitle_(a.titulo), tb = normalizeTitle_(b.titulo);
+  return !!mat(a.codigo) && mat(a.codigo) === mat(b.codigo) && !!ta && ta === tb;
+}
+
+/** ¿La evaluación cae sobre un bloque regular (CLAS/AYUD/LAB) de su propio NRC, vigente en su fecha? */
+function evalEnHorarioPropio_(info, ev) {
+  return info.sesiones.some(w => !w.esEval && w.dia === ev.dia && w.ini < ev.fin && ev.ini < w.fin &&
+    (!ev.dIni || !w.dIni || !w.dFin || (ev.dIni >= w.dIni && ev.dIni <= w.dFin)));
 }
 
 function etiquetaTopeSol_(t) {
