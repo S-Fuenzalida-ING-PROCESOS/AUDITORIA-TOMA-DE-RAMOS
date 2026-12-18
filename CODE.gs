@@ -1,10 +1,12 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v18.1 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v19 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
  *      reportes que falten (no modifica las existentes)
  *   2. Ejecutar auditoría completa
+ *   3. Generar reporte de cierre .. archivo nuevo en Drive con el plan de acción
+ *      para el equipo (usa los resultados de la última ejecución)
  *
  * HOJAS DE REPORTES (nombres estándar; reemplaza su contenido cada vez,
  * con Archivo ▸ Importar ▸ "Reemplazar hoja actual" o pegando encima):
@@ -24,6 +26,20 @@
  *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
  *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
  *   homologación por carrera).
+ *
+ * Novedades v19:
+ *   - REPORTE DE CIERRE: archivo nuevo en Drive (Google Sheets + copia .xlsx) con
+ *     el plan de acción para el equipo: LÉEME, PLAN DE ACCIÓN con avance,
+ *     DESINSCRIBIR (con el mensaje al estudiante), CAMBIAR NRC, FLEXIBILIDAD,
+ *     MENCIÓN Y FUERA PE, CUPOS (A: abrir para correcciones, B: sobre capacidad,
+ *     C: NRC sin cupo para las solicitudes), SOLICITUDES (acción sugerida por
+ *     solicitud según cupos tras correcciones), BAJA INSCRIPCIÓN y OTROS.
+ *   - Se crea solo una vez, en la primera ejecución desde FECHA_CIERRE_TOMA_RAMOS
+ *     (CONFIG_GENERAL); el enlace queda en REPORTE_CIERRE_GENERADO y en RESUMEN.
+ *     Borrar REPORTE_CIERRE_GENERADO para crear otro. Menú 3 = crear uno a pedido.
+ *   - Parámetros nuevos: FECHA_CIERRE_TOMA_RAMOS, REPORTE_CIERRE,
+ *     REPORTE_CIERRE_CARPETA_ID, REPORTE_CIERRE_EXPORTAR_XLSX,
+ *     REPORTE_CIERRE_PRIMER_ANO, REPORTE_CIERRE_GENERADO.
  *
  * Novedades v18:
  *   - Menciones: el UG101 trae ahora MENCION 1 y MENCION 2. Se leen ambas
@@ -255,6 +271,12 @@ DEFAULT_CFG[SH.CFG_GENERAL] = [
   ['SOL_RESUELTA_POR_ASIGNATURA', 'NO', 'SI = una solicitud también se da por resuelta si el alumno está inscrito en otro NRC de la misma asignatura (otra sección o lista cruzada)'],
   ['SOL_TIPOS_EVALUACION', 'EXAM,PRBA,EXON', 'Tipos de reunión del UG201 que se tratan como evaluaciones al calcular topes'],
   ['ESTADO_CATEGORIAS_SOLICITUDES', 'Sección Cerrada', 'Categorías de solicitudes especiales (separadas por coma) cuyas solicitudes válidas se suman en ESTADO NRC / CURSOS TRAS AUDITORIA'],
+  ['FECHA_CIERRE_TOMA_RAMOS', '', 'Fecha de término de la toma de ramos. Desde esa fecha, la primera ejecución crea automáticamente el REPORTE DE CIERRE (archivo nuevo en Drive). Vacío = no se crea solo (usar el menú 3).'],
+  ['REPORTE_CIERRE', 'SI', 'SI = crear el reporte de cierre automáticamente al llegar FECHA_CIERRE_TOMA_RAMOS. NO = solo con el menú 3.'],
+  ['REPORTE_CIERRE_CARPETA_ID', '', 'ID o enlace de la carpeta de Drive donde guardar el reporte. Vacío = la carpeta del archivo de auditoría.'],
+  ['REPORTE_CIERRE_EXPORTAR_XLSX', 'SI', 'SI = además del Google Sheets, guardar una copia .xlsx en la misma carpeta.'],
+  ['REPORTE_CIERRE_PRIMER_ANO', 'ING1102, ING1103, ING1105, ING1106, ING1107, ING1108, ING1400', 'Códigos de primer año: en BAJA INSCRIPCIÓN se informan sin acción (se completan con los novatos).'],
+  ['REPORTE_CIERRE_GENERADO', '', 'Lo completa el script con el enlace del reporte creado automáticamente. Borrar para que se cree otro en la próxima ejecución.'],
   ['SOL_TIPOS_IGNORADOS', 'SOBR', 'Tipos de reunión del UG201 que no se consideran al calcular topes']
 ];
 
@@ -378,6 +400,7 @@ function onOpen() {
     .createMenu('Auditoría')
     .addItem('1. Crear hojas necesarias', 'crearHojasNecesarias')
     .addItem('2. ▶ Ejecutar auditoría completa', 'ejecutarAuditoria')
+    .addItem('3. Generar reporte de cierre (archivo nuevo)', 'generarReporteCierre')
     .addToUi();
 }
 
@@ -474,6 +497,15 @@ function ejecutarAuditoria() {
     const secs = Math.round((Date.now() - t0) / 1000);
     writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos, bajas, estado);
 
+    // Reporte de cierre (una vez, desde FECHA_CIERRE_TOMA_RAMOS)
+    SpreadsheetApp.flush();
+    const rc = reporteCierreAutomatico_(ss, ctx);
+    if (rc) {
+      const shR = ss.getSheetByName(SH.OUT_RESUMEN);
+      shR.insertRowsBefore(2, 1);
+      shR.getRange(2, 1, 1, 2).setNumberFormat('@').setValues([rc]).setFontWeight('bold');
+    }
+
     ss.toast(
       `Casos abiertos: ${result.cases.length} · nuevos hoy: ${tracking.newToday} · ` +
       `resueltos hoy: ${tracking.resolvedToday} · ${solicitudesToastText_(result.solicitudes)} · ${secs}s`,
@@ -568,6 +600,12 @@ function readGeneralConfig_(ss) {
     fechaLimite: get('FECHA_LIMITE_SOLICITUDES', '(fecha por definir)'),
     fechaLimiteDate: dates.get('FECHA_LIMITE_SOLICITUDES') || null,
     fechaLimiteDefinida: get('FECHA_LIMITE_SOLICITUDES', '') !== '',
+    fechaCierreDate: dates.get('FECHA_CIERRE_TOMA_RAMOS') || parseFechaTexto_(get('FECHA_CIERRE_TOMA_RAMOS', '')),
+    reporteCierre: yes('REPORTE_CIERRE', 'SI'),
+    reporteCarpetaId: (m => m ? m[1] : get('REPORTE_CIERRE_CARPETA_ID', ''))(get('REPORTE_CIERRE_CARPETA_ID', '').match(/folders\/([\w-]+)/)),
+    reporteXlsx: yes('REPORTE_CIERRE_EXPORTAR_XLSX', 'SI'),
+    reportePrimerAno: get('REPORTE_CIERRE_PRIMER_ANO', 'ING1102, ING1103, ING1105, ING1106, ING1107, ING1108, ING1400'),
+    reporteGenerado: get('REPORTE_CIERRE_GENERADO', ''),
     hojasSoloEquivalencia: splitList_(get('HOJAS_SOLO_EQUIVALENCIA', '')),
     prefijosIngenieria: new Set(splitList_(get('PREFIJOS_INGENIERIA', 'ING,ICI,ICC,ICE,IOC,ICA,ICQ')).map(x => x.toUpperCase())),
     prefijoHomologacion: get('PREFIJO_HOMOLOGACION', 'HOMOLOGACION'),
@@ -577,6 +615,16 @@ function readGeneralConfig_(ss) {
     umbralCupos: parsePercent_(get('UMBRAL_CUPOS_CRITICOS', '90%'), 0.9),
     umbralBajas: (() => { const n = toNumberStrict_(get('UMBRAL_BAJA_INSCRIPCION', '10')); return isNaN(n) || n <= 0 ? 10 : n; })()
   };
+}
+
+/** "2026-12-17", "17-12-2026" o "17/12/2026" -> Date (o null). */
+function parseFechaTexto_(s) {
+  const t = asText_(s).trim();
+  let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+  m = t.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
+  if (m) return new Date(+m[3], +m[2] - 1, +m[1]);
+  return null;
 }
 
 /** "jueves 04 de marzo" */
@@ -3354,7 +3402,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v18.1)');
+  add('AUDITORÍA TOMA DE RAMOS (v19)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -5318,6 +5366,717 @@ function solToDate_(v) {
   m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
   return null;
+}
+
+/* =========================
+   REPORTE DE CIERRE (v19)
+   Archivo nuevo en Drive (Google Sheets, y opcionalmente .xlsx) con el plan de
+   acción para el equipo al cerrar la toma de ramos: qué hacer con cada alumno,
+   curso y solicitud, en orden, con columnas para Responsable / Estado / Fecha.
+
+   Se arma con las hojas de salida de la última ejecución (ALUMNOS_SIN_REQUISITOS,
+   ESTADO NRC/CURSOS TRAS AUDITORIA, SOLICITUDES_*, BAJAS INSCRIPCIONES NRC, ...)
+   y con UG101 para nombre y correo.
+
+   Generación:
+     - Automática: al terminar ejecutarAuditoria, si hoy >= FECHA_CIERRE_TOMA_RAMOS
+       y REPORTE_CIERRE_GENERADO está vacío. Se genera UNA vez (el equipo trabaja
+       sobre ese archivo); el enlace queda en REPORTE_CIERRE_GENERADO y en RESUMEN.
+       Para generarlo de nuevo, borrar REPORTE_CIERRE_GENERADO.
+     - Manual: menú Auditoría > 3. Generar reporte de cierre (siempre crea un
+       archivo nuevo con los resultados de la última ejecución).
+========================= */
+const RC_ = {
+  LEE: '0 LÉEME', PLAN: '1 PLAN DE ACCIÓN', DES: '2 DESINSCRIBIR', MOV: '3 CAMBIAR NRC', FLX: '4 FLEXIBILIDAD',
+  MEN: '5 MENCIÓN Y FUERA PE', CUP: '6 CUPOS', SOL: '7 SOLICITUDES', BAJ: '8 BAJA INSCRIPCIÓN', OTR: '9 OTROS'
+};
+const RC_ESTADOS_ = ['Pendiente', 'En curso', 'Hecho', 'No aplica'];
+const RC_COLOR_ = { navy: '#1f3864', input: '#ffd966', inputCell: '#fff2cc', grey: '#f2f2f2', link: '#0563c1',
+  hecho: '#c6efce', curso: '#ffeb9c', na: '#d9d9d9', green: '#e2efda', red: '#fce4d6', alarm: '#ff7c80' };
+const RC_DES_ = new Set(['REQUISITOS_FALTANTES', 'REQUISITO_EN_VERANO', 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS', 'CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO']);
+const RC_MOV_ = new Set(['CODIGO_PLAN_INCORRECTO', 'CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD']);
+const RC_FLX_ = new Set(['CUMPLE_POR_FLEXIBILIDAD', 'CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD']);
+const RC_MEN_ = { CURSO_DE_OTRA_MENCION: 'Curso de otra mención', ELECTIVO_NO_PERMITIDO: 'Electivo no permitido para su mención',
+  CURSO_NO_PERTENECE_A_SU_PLAN: 'Curso no pertenece a su plan' };
+const RC_MOTIVO_ = {
+  REQUISITOS_FALTANTES: 'No cumple requisitos',
+  REQUISITO_EN_VERANO: 'Requisito en curso en verano (se elimina igual)',
+  CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS: 'Código de otro plan y no cumple requisitos del curso de su plan',
+  CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO: 'Código de otro plan; requisito en curso en verano (se elimina igual)'
+};
+
+/** Menú: crea un reporte nuevo con los resultados de la última ejecución. */
+function generarReporteCierre() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const general = readGeneralConfig_(ss);
+  const res = generarReporteCierre_(ss, general);
+  const msg = `Reporte creado: ${res.url}` + (res.xlsxUrl ? `\nCopia .xlsx: ${res.xlsxUrl}` : '') +
+    (res.avisos.length ? `\n\nAvisos:\n• ${res.avisos.join('\n• ')}` : '');
+  try { SpreadsheetApp.getUi().alert('Reporte de cierre', msg, SpreadsheetApp.getUi().ButtonSet.OK); }
+  catch (e) { ss.toast(msg, 'Reporte de cierre', 15); }
+  return res;
+}
+
+/** Llamado al final de ejecutarAuditoria. Devuelve una fila para RESUMEN o null. */
+function reporteCierreAutomatico_(ss, ctx) {
+  const g = ctx.general;
+  if (!g.reporteCierre) return null;
+  if (!g.fechaCierreDate) return ['Reporte de cierre', 'No se genera solo: completar FECHA_CIERRE_TOMA_RAMOS en CONFIG_GENERAL (o usar el menú 3).'];
+  const cierre = dateKey_(g.fechaCierreDate);
+  if (ctx.todayKey < cierre) return ['Reporte de cierre', `Se generará automáticamente desde el ${cierre} (FECHA_CIERRE_TOMA_RAMOS).`];
+  if (g.reporteGenerado) return ['Reporte de cierre', `Ya generado: ${g.reporteGenerado} (borrar REPORTE_CIERRE_GENERADO para generar otro).`];
+  try {
+    const res = generarReporteCierre_(ss, g);
+    setGeneralParam_(ss, 'REPORTE_CIERRE_GENERADO', res.url);
+    return ['Reporte de cierre', `Generado ahora: ${res.url}` + (res.xlsxUrl ? ` · .xlsx: ${res.xlsxUrl}` : '') +
+      (res.avisos.length ? ` · Avisos: ${res.avisos.join(' | ')}` : '')];
+  } catch (e) {
+    return ['Reporte de cierre', `ERROR al generar: ${e.message}. Reintentar con el menú 3.`];
+  }
+}
+
+function setGeneralParam_(ss, key, value) {
+  const sh = mustGetSheet_(ss, SH.CFG_GENERAL);
+  const data = sh.getDataRange().getValues();
+  for (let i = 1; i < data.length; i++) {
+    if (asText_(data[i][0]).trim().toUpperCase() === key) { sh.getRange(i + 1, 2).setValue(value); return; }
+  }
+  sh.appendRow([key, value, '']);
+}
+
+/* ---------- lectura de hojas de salida ---------- */
+function rcRead_(ss, name) {
+  const sh = ss.getSheetByName(name);
+  if (!sh || sh.getLastRow() < 2) return [];
+  const data = sh.getDataRange().getValues();
+  const hdr = data[0].map(x => asText_(x).trim());
+  return data.slice(1).filter(r => !isRowEmpty_(r)).map(r => {
+    const o = {};
+    hdr.forEach((h, j) => { if (h) o[h] = r[j]; });
+    return o;
+  });
+}
+const rcNum_ = v => { const n = toNumberStrict_(v); return isNaN(n) ? 0 : n; };
+const rcNrc_ = v => cleanNrc_(v);
+const rcTitle_ = s => asText_(s).toLowerCase().replace(/(^|[\s\-'])([a-záéíóúñü])/g, (m, a, b) => a + b.toUpperCase());
+const rcSentence_ = s => { const t = asText_(s).toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };
+const rcDias_ = s => { const m = asText_(s).match(/PERSISTE \((\d+)/); return m ? `${m[1]} días` : rcTitle_(s); };
+
+function rcPersonas_(ss) {
+  const out = new Map();
+  for (const name of REPORTS.UG101.names) {
+    const sh = ss.getSheetByName(name);
+    if (!sh || sh.getLastRow() < 2) continue;
+    const t = readReportTable_(sh, REPORTS.UG101.key);
+    const g = colGetter_(t);
+    for (const r of t.rows) {
+      const rut = cleanRut_(g.get(r, 'RUT'));
+      if (!rut) continue;
+      out.set(rut, {
+        nombre: rcTitle_(`${asText_(g.get(r, 'NOMBRE', 'NOMBRES')).trim()} ${asText_(g.get(r, 'PATERNO')).trim()} ${asText_(g.get(r, 'MATERNO')).trim()}`.trim()),
+        mail: asText_(g.get(r, 'MAIL UANDES', 'CORREO UANDES', 'MAIL')).trim()
+      });
+    }
+    break;
+  }
+  return out;
+}
+
+/* ---------- armado de los datos ---------- */
+function rcDatos_(ss, general) {
+  const avisos = [];
+  const casos = rcRead_(ss, SH.OUT_MAIN);
+  if (!casos.length) throw new Error(`"${SH.OUT_MAIN}" está vacía: ejecutar la auditoría antes de generar el reporte.`);
+  const per = rcPersonas_(ss);
+  if (!per.size) avisos.push('Sin UG101: el reporte no trae nombre ni correo de los alumnos.');
+  const P = rut => per.get(cleanRut_(rut)) || { nombre: '', mail: '' };
+
+  const estNrc = rcRead_(ss, SH.OUT_ESTADO_NRC).filter(r => /^\d+$/.test(rcNrc_(r['NRC'])));
+  const estCur = rcRead_(ss, SH.OUT_ESTADO_CURSOS);
+  const solVal = rcRead_(ss, SH.OUT_SOL_VALID);
+  const solNrc = rcRead_(ss, SH.OUT_SOL_NRC);
+  const bajas = rcRead_(ss, SH.OUT_BAJAS).filter(r => /^\d+$/.test(rcNrc_(r['NRC'])));
+
+  // Cupos por NRC tras desinscribir, cambiar NRC y abrir lo de la tabla A
+  const abrirB = new Map();
+  for (const r of estNrc) { const n = rcNum_(r['B · CUPOS A ABRIR (eliminar primero)']); if (n > 0) abrirB.set(rcNrc_(r['NRC']), n); }
+  const cupos = new Map(), ins = new Map();
+  for (const r of solNrc) { const n = rcNrc_(r['NRC EFECTIVO']); cupos.set(n, rcNum_(r['CUPOS NRC'])); ins.set(n, rcNum_(r['INSCRITOS NRC (UG307)'])); }
+  const delta = new Map();
+  const add = (n, v) => { if (n) delta.set(n, (delta.get(n) || 0) + v); };
+  const vistos = new Set();
+  for (const c of casos) {
+    const from = rcNrc_(c['NRC INSCRITO']), k = `${cleanRut_(c.RUT)}|${from}`;
+    if (vistos.has(k)) continue;
+    if (RC_DES_.has(c.ISSUE_TYPE)) { add(from, -1); vistos.add(k); }
+    else if (RC_MOV_.has(c.ISSUE_TYPE) && /^\d+$/.test(rcNrc_(c['NRC CORRECTO']))) { add(from, -1); add(rcNrc_(c['NRC CORRECTO']), +1); vistos.add(k); }
+  }
+  const libres = n => Math.round((cupos.get(n) || 0) + (abrirB.get(n) || 0) - ((ins.get(n) || 0) + (delta.get(n) || 0)));
+
+  /* 2 DESINSCRIBIR */
+  const ordDes = { REQUISITOS_FALTANTES: 0, CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS: 1, REQUISITO_EN_VERANO: 2, CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO: 3 };
+  const des = casos.filter(c => RC_DES_.has(c.ISSUE_TYPE))
+    .sort((a, b) => ordDes[a.ISSUE_TYPE] - ordDes[b.ISSUE_TYPE] || asText_(a['CODIGO INSCRITO']).localeCompare(asText_(b['CODIGO INSCRITO'])) || asText_(a.RUT).localeCompare(asText_(b.RUT)))
+    .map((c, i) => {
+      const msg = asText_(c['MENSAJE PARA ESTUDIANTE']).trim();
+      return [i + 1, asText_(c.RUT), P(c.RUT).nombre, P(c.RUT).mail, c.CARRERA, c['PLAN DEL ALUMNO'], rcNrc_(c['NRC INSCRITO']),
+        c['CODIGO INSCRITO'], c['TITULO INSCRITO'], RC_MOTIVO_[c.ISSUE_TYPE], c['DETALLE INCUMPLIMIENTO FINAL'],
+        c['REQUISITOS FALTANTES (CODIGOS)'], c['INFO VERANO'], rcDias_(c.SEGUIMIENTO), '', msg,
+        '', 'Pendiente', msg ? 'No' : 'No aplica', '', ''];
+    });
+
+  /* 3 CAMBIAR NRC */
+  const mov = casos.filter(c => RC_MOV_.has(c.ISSUE_TYPE))
+    .sort((a, b) => asText_(a['CODIGO INSCRITO']).localeCompare(asText_(b['CODIGO INSCRITO'])) || rcNrc_(a['NRC INSCRITO']).localeCompare(rcNrc_(b['NRC INSCRITO'])) || asText_(a.RUT).localeCompare(asText_(b.RUT)))
+    .map((c, i) => {
+      const dest = rcNrc_(c['NRC CORRECTO']);
+      return [i + 1, asText_(c.RUT), P(c.RUT).nombre, c.CARRERA, c['PLAN DEL ALUMNO'], c['TITULO INSCRITO'], c['CODIGO INSCRITO'],
+        rcNrc_(c['NRC INSCRITO']), c.CODIGO_ESPERADO_PLAN, dest,
+        abrirB.has(dest) ? `Abrir ${abrirB.get(dest)} cupo(s) antes (ver hoja 6, tabla A)` : 'Hay cupo tras desinscripciones',
+        /FLEXIBILIDAD$/.test(c.ISSUE_TYPE) ? 'Autorización por flexibilidad (hoja 4)' : '',
+        c['DETALLE INCUMPLIMIENTO FINAL'], '', 'Pendiente', '', ''];
+    });
+
+  /* 4 FLEXIBILIDAD */
+  const flx = casos.filter(c => RC_FLX_.has(c.ISSUE_TYPE))
+    .sort((a, b) => asText_(a['CODIGO INSCRITO']).localeCompare(asText_(b['CODIGO INSCRITO'])) || asText_(a.RUT).localeCompare(asText_(b.RUT)))
+    .map((c, i) => [i + 1, asText_(c.RUT), P(c.RUT).nombre, P(c.RUT).mail, c.CARRERA, c['PLAN DEL ALUMNO'], c['TITULO INSCRITO'],
+      c['CODIGO INSCRITO'], rcNrc_(c['NRC INSCRITO']), /^CODIGO/.test(c.ISSUE_TYPE) ? rcNrc_(c['NRC CORRECTO']) : '',
+      c['DETALLE INCUMPLIMIENTO FINAL'], '', '', '', 'Pendiente', '', '']);
+
+  /* 5 MENCIÓN Y FUERA DEL PLAN */
+  const men = [];
+  for (const c of casos.filter(c => RC_MEN_[c.ISSUE_TYPE])) {
+    men.push([men.length + 1, RC_MEN_[c.ISSUE_TYPE], asText_(c.RUT), P(c.RUT).nombre, c.CARRERA, c['PLAN DEL ALUMNO'], c.MENCION,
+      rcNrc_(c['NRC INSCRITO']), c['CODIGO INSCRITO'], c['TITULO INSCRITO'], c['DETALLE INCUMPLIMIENTO FINAL'], '', '', 'Pendiente', '']);
+  }
+  for (const r of rcRead_(ss, SH.OUT_NOPLAN)) {
+    men.push([men.length + 1, 'Curso fuera de su plan de estudios', asText_(r.RUT), P(r.RUT).nombre, r.CARRERA, r['PLAN DEL ALUMNO'], '',
+      rcNrc_(r.NRC), r['CODIGO INSCRITO'], r['TITULO INSCRITO'], r.MOTIVO, '', '', 'Pendiente', '']);
+  }
+  const otrosTipos = unique_(casos.map(c => c.ISSUE_TYPE).filter(t => !RC_DES_.has(t) && !RC_MOV_.has(t) && !RC_FLX_.has(t) && !RC_MEN_[t]));
+  if (otrosTipos.length) avisos.push(`Tipos de caso no incluidos en el reporte: ${otrosTipos.join(', ')}`);
+
+  /* 6 CUPOS · A */
+  const cursoDe = new Map(estNrc.map(r => [rcNrc_(r['NRC']), asText_(r['CURSO (LC o NRC)'])]));
+  const estadoB = new Map(estCur.map(r => [asText_(r['CURSO (LC o NRC)']), asText_(r['B · ESTADO'])]));
+  const cupA = estNrc.filter(r => rcNum_(r['A · CUPOS A ABRIR (mover antes de eliminar)']) > 0 || rcNum_(r['B · CUPOS A ABRIR (eliminar primero)']) > 0)
+    .sort((a, b) => rcNum_(b['B · CUPOS A ABRIR (eliminar primero)']) - rcNum_(a['B · CUPOS A ABRIR (eliminar primero)']))
+    .map(r => {
+      const b = rcNum_(r['B · CUPOS A ABRIR (eliminar primero)']);
+      const eb = estadoB.get(cursoDe.get(rcNrc_(r['NRC']))) || '';
+      const how = b === 0 ? 'No abrir: las desinscripciones liberan el espacio. Desinscribir antes de mover.'
+        : (eb.indexOf('REBALANCEAR') !== -1 ? 'Rebalancear cupos entre los NRC de la lista cruzada (el total de la LC alcanza).' : `Abrir ${b} cupo(s) en el NRC.`);
+      return [rcNrc_(r['NRC']), r.CODIGO, r.TITULO, r['LISTA CRUZADA'], rcNum_(r.CUPOS), rcNum_(r['INSCRITOS HOY']),
+        rcNum_(r['ENTRAN POR CORRECCION']), rcNum_(r['SE DESINSCRIBEN POR REQUISITOS']), b,
+        r['CAPACIDAD SALA DE MENOR CAPACIDAD'], how, '', b === 0 ? 'No aplica' : 'Pendiente', ''];
+    });
+
+  /* 6 CUPOS · B */
+  const cupB = estCur.filter(r => rcNum_(r['CUPOS FALTANTES CON SOLICITUDES']) > 0).map(r => {
+    const falt = rcNum_(r['CUPOS FALTANTES CON SOLICITUDES']);
+    const ampliar = rcNum_(r['CUPOS QUE SE PODRIAN ABRIR SEGUN SALA']);
+    const reub = rcNum_(r['SOLICITANTES REUBICABLES EN ALTERNATIVA COMPATIBLE']);
+    const sala = asText_(r['SALA DE MENOR CAPACIDAD']), cap = asText_(r['CAPACIDAD SALA DE MENOR CAPACIDAD']);
+    const alt = asText_(r['DETALLE ALTERNATIVA']).split('(hay')[0].trim();
+    let acc;
+    if (ampliar >= falt) acc = `Abrir ${falt} cupo(s) (sala ${sala} admite ${cap}).`;
+    else if (reub > 0 && ampliar + reub >= falt) acc = `Reubicar ${Math.min(reub, falt - ampliar)} solicitante(s) en la alternativa compatible` + (ampliar > 0 ? ` y abrir ${ampliar} cupo(s) en la sala.` : '.');
+    else {
+      const resto = falt - ampliar - Math.min(reub, falt);
+      acc = (ampliar > 0 ? `Abrir ${ampliar} cupo(s) (sala ${sala} admite ${cap}). ` : `Sala ${sala} llena (${cap}). `) +
+        (reub > 0 ? `Reubicar ${Math.min(reub, falt)} en la alternativa compatible. ` : '') +
+        `${resto} solicitante(s) sin solución: cambiar de sala, abrir otra sección o no aprobar.`;
+    }
+    return [asText_(r.NRC), r.CODIGOS, r.TITULO, rcNum_(r['CUPOS CURSO']), rcNum_(r['B · INSCRITOS TRAS CORREGIR + ELIMINAR']),
+      rcNum_(r['SOLICITUDES VALIDAS (alumnos)']), falt, alt, sala, cap, ampliar, acc, '', '', 'Pendiente'];
+  });
+
+  /* 7 SOLICITUDES */
+  const pend = solVal.filter(s => ['VÁLIDA', 'VÁLIDA CON OBSERVACIONES', 'NO VÁLIDA'].indexOf(asText_(s.RESULTADO)) !== -1);
+  pend.forEach(s => { s._ne = rcNrc_(s['NRC EFECTIVO (DONDE SE AUTORIZARIA)']) || rcNrc_(s['NRC SOLICITADO']); s._val = s.RESULTADO !== 'NO VÁLIDA'; });
+  const nval = new Map();
+  for (const s of pend.filter(x => x._val)) { if (!nval.has(s._ne)) nval.set(s._ne, new Set()); nval.get(s._ne).add(cleanRut_(s.RUT)); }
+  pend.forEach(s => {
+    if (!s._val) { s._acc = 'Rechazar'; s._cupo = ''; s._o = 3; return; }
+    const lib = libres(s._ne), req = nval.get(s._ne).size;
+    s._cupo = `${Math.max(lib, 0)} cupos libres para ${req} solicitud(es) válida(s)`;
+    if (lib >= req) { s._acc = `Aprobar en NRC ${s._ne}`; s._o = 0; }
+    else if (lib > 0) { s._acc = `Priorizar: no alcanzan los cupos (NRC ${s._ne})`; s._o = 1; }
+    else { s._acc = `Sin cupo: aprobar solo si se amplía (NRC ${s._ne}, ver hoja 6)`; s._o = 2; }
+  });
+  pend.sort((a, b) => a._o - b._o || asText_(a.CODIGO).localeCompare(asText_(b.CODIGO)) || a._ne.localeCompare(b._ne) || asText_(a.RUT).localeCompare(asText_(b.RUT)));
+  const sol = pend.map((s, i) => [i + 1, s._acc, asText_(s.RUT), rcTitle_(s.NOMBRE), s.CARRERA, s.CATEGORIA, s.ASIGNATURA, s.CODIGO,
+    rcNrc_(s['NRC SOLICITADO']), s._val ? s._ne : '', s._cupo, rcTitle_(s.RESULTADO).replace('Válida Con', 'Válida con').replace('No Válida', 'No válida'),
+    s['MOTIVOS NO VALIDA'], s.OBSERVACIONES, s['MOTIVO DEL ALUMNO'], '', 'Pendiente', '', '']);
+
+  /* 6 CUPOS · C */
+  const altNrc = new Map(solNrc.map(r => [rcNrc_(r['NRC EFECTIVO']), asText_(r['ALTERNATIVA (CUPOS CRITICOS)'])]));
+  const porNe = new Map();
+  for (const s of pend.filter(x => x._val)) {
+    if (!porNe.has(s._ne)) porNe.set(s._ne, { cod: s.CODIGO, tit: s.ASIGNATURA, ruts: new Set(), cats: new Map() });
+    const e = porNe.get(s._ne); e.ruts.add(cleanRut_(s.RUT)); incMap_(e.cats, asText_(s.CATEGORIA));
+  }
+  const cupC = [];
+  for (const [n, e] of porNe.entries()) {
+    const lib = Math.max(0, libres(n)), falt = e.ruts.size - lib;
+    if (falt <= 0) continue;
+    let alt = altNrc.get(n) || '';
+    alt = alt.indexOf('NO APLICA') === 0 ? 'La lista cruzada tiene cupos en otro NRC: rebalancear' : rcSentence_(alt);
+    cupC.push([n, e.cod, e.tit, e.ruts.size, sortedEntries_(e.cats).map(([k, v]) => `${k}: ${v}`).join(', '), lib, falt, alt, '', '', 'Pendiente']);
+  }
+  cupC.sort((a, b) => b[6] - a[6] || asText_(a[1]).localeCompare(asText_(b[1])));
+
+  /* 8 BAJA INSCRIPCIÓN (una fila por curso: LC o NRC) */
+  const primer = new Set(splitList_(general.reportePrimerAno).map(x => cleanCode_(x)));
+  const units = new Map();
+  for (const r of bajas) {
+    const lc = asText_(r['LISTA CRUZADA']);
+    const key = lc.indexOf('NRC sin') === 0 ? `NRC ${rcNrc_(r.NRC)}` : `LC ${lc}`;
+    if (!units.has(key)) units.set(key, { key, rows: [] });
+    units.get(key).rows.push(r);
+  }
+  const ordB = { 'Única sección del curso': 0, 'Hay otra sección con cupos': 1, 'Primer año': 2, 'Sin cupos asignados': 3 };
+  const baj = Array.from(units.values()).map(u => {
+    const r0 = u.rows[0];
+    const codes = unique_(u.rows.map(r => cleanCode_(r.CODIGO))).sort();
+    const cup = rcNum_(r0['CUPOS CURSO (LC O NRC)']), insc = rcNum_(r0['INSCRITOS CURSO (LC O NRC)']);
+    const caben = asText_(r0['ALUMNOS CABEN EN OTRAS SECCIONES']);
+    let cat, acc;
+    if (codes.every(c => primer.has(c))) { cat = 'Primer año'; acc = 'Sin acción: se completa con la inscripción de novatos.'; }
+    else if (cup === 0) { cat = 'Sin cupos asignados'; acc = 'Sin acción: práctica, inglés o ramo de matrícula.'; }
+    else if (caben === 'SI') { cat = 'Hay otra sección con cupos'; acc = 'Evaluar fusionar con otra sección del mismo curso.'; }
+    else { cat = 'Única sección del curso'; acc = 'Decidir si se dicta con estos inscritos.'; }
+    return [cat, u.key, u.rows.map(r => rcNrc_(r.NRC)).join(', '), codes.join(', '), unique_(u.rows.map(r => asText_(r.TITULO))).sort().join(' / '),
+      cup, insc, rcNum_(r0['INSCRITOS CURSO CON SOLICITUDES VALIDAS']), caben === 'SI' ? asText_(r0['DETALLE OTRAS SECCIONES']) : '', acc,
+      '', '', ordB[cat] >= 2 ? 'No aplica' : 'Pendiente'];
+  }).sort((a, b) => ordB[a[0]] - ordB[b[0]] || a[6] - b[6] || a[3].localeCompare(b[3]));
+
+  /* 9 OTROS */
+  const capp = rcRead_(ss, SH.OUT_CAPP).map(r => [asText_(r.RUT), r.CARRERA, r['PLAN DEL ALUMNO'], rcNrc_(r.NRC), r['CODIGO INSCRITO'], r['TITULO INSCRITO'], r['REQUISITO ACREDITADO CON']]);
+  const topes = rcRead_(ss, SH.OUT_SOL_TOPES).filter(r => rcNum_(r['ESTUDIANTES CON SOLICITUD VALIDA']) >= 4)
+    .map(r => [r['ASIGNATURA A'], r['TITULO A'], r['ASIGNATURA B'], r['TITULO B'], rcNum_(r['ESTUDIANTES CON SOLICITUD VALIDA']), r['TIPO DE TOPE REGULAR (A-B)'], r.CARRERAS]);
+  const resumen = (ss.getSheetByName(SH.OUT_RESUMEN) || { getDataRange: () => ({ getValues: () => [] }) }).getDataRange().getValues();
+  const sinCum = resumen.filter(r => asText_(r[0]) === 'ALUMNO SIN CUMPLIMIENTO MALLA').map(r => cleanRut_(r[1]));
+  const sct = Math.max(0, rcRead_(ss, SH.OUT_SCT).length);
+  const excl = []; let inExcl = false;
+  for (const r of resumen) {
+    const a = asText_(r[0]);
+    if (a.indexOf('INSCRIPCIONES EXCLUIDAS') === 0) { inExcl = true; continue; }
+    if (inExcl) { if (!a) break; excl.push(`${a}: ${asText_(r[1])}`); }
+  }
+  const alertas = [];
+  if (sinCum.length) alertas.push(['Alumnos sin cumplimiento de malla (RA311)', sinCum.length,
+    'Sus requisitos se evalúan sin historial académico. Solicitar que se les genere el CAPP. RUT: ' + sinCum.join(', ')]);
+  if (sct) alertas.push(['Alumnos con SCT corregido', sct,
+    'El script descuenta cursos que cubren varias reglas del RA311. Revisar CONTROL_SCT antes de desinscribir casos que fallan solo por SCT.']);
+  if (excl.length) alertas.push(['Inscripciones no auditadas (hoja EXCLUSIONES)', '', excl.join(' · ')]);
+  const ctrl = resumen.filter(r => ['FECHA LIMITE VENCIDA', 'FECHA LIMITE SIN DEFINIR', 'UG101 SIN COLUMNA DE MENCION', 'MENCIONES NO RECONOCIDAS'].indexOf(asText_(r[0])) !== -1);
+  for (const r of ctrl) alertas.push([asText_(r[0]), '', asText_(r[2])]);
+
+  const k = {
+    casos: casos.length, alumnos: unique_(casos.map(c => cleanRut_(c.RUT))).length,
+    movSolo: mov.length - casos.filter(c => c.ISSUE_TYPE === 'CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD').length,
+    flxMov: casos.filter(c => c.ISSUE_TYPE === 'CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD').length,
+    menCasos: casos.filter(c => RC_MEN_[c.ISSUE_TYPE]).length,
+    solVal: pend.filter(s => s._val).length, solNo: pend.filter(s => !s._val).length,
+    bajDec: baj.filter(b => ordB[b[0]] < 2).length, bajNA: baj.filter(b => ordB[b[0]] >= 2).length,
+    abrirB: cupA.reduce((a, r) => a + r[8], 0), nrcAbrirB: cupA.filter(r => r[8] > 0).length,
+    icc: cupC.length ? cupC[0] : null
+  };
+  const lee = (label) => { const r = resumen.find(x => asText_(x[0]) === label); return r ? r[1] : ''; };
+  k.periodo = lee('Período revisado');
+  k.inscripciones = lee('Inscripciones analizadas'); k.inscritos = lee('Alumnos inscritos'); k.criticos = lee('NRC críticos hoy');
+  k.criticosResueltos = lee('Se resuelven al corregir códigos y requisitos');
+  return { des, mov, flx, men, cupA, cupB, cupC, sol, baj, capp, topes, alertas, k, avisos };
+}
+
+/* ---------- escritura ---------- */
+function rcBlock_(sh, row, cols, rows, o) {
+  o = o || {};
+  const inputs = new Set(o.inputs || []);
+  const n = cols.length;
+  const hdr = sh.getRange(row, 1, 1, n);
+  hdr.setValues([cols]).setFontWeight('bold').setWrap(true).setVerticalAlignment('middle').setHorizontalAlignment('center')
+    .setBorder(true, true, true, true, true, true, '#bfbfbf', SpreadsheetApp.BorderStyle.SOLID);
+  hdr.setBackgrounds([cols.map(c => inputs.has(c) ? RC_COLOR_.input : RC_COLOR_.navy)]);
+  hdr.setFontColors([cols.map(c => inputs.has(c) ? '#000000' : '#ffffff')]);
+  sh.setRowHeight(row, 36);
+  const r0 = row + 1, nr = rows.length;
+  if (nr) {
+    const body = sh.getRange(r0, 1, nr, n);
+    body.setNumberFormats(rows.map(r => r.map(v => typeof v === 'number' ? '0' : '@')));
+    body.setValues(rows.map(r => r.map(v => v === null || v === undefined ? '' : v)));
+    body.setVerticalAlignment('top').setWrap(false).setBorder(true, true, true, true, true, true, '#bfbfbf', SpreadsheetApp.BorderStyle.SOLID);
+    if (o.zebra !== false) body.applyRowBanding(SpreadsheetApp.BandingTheme.LIGHT_GREY, false, false);
+    cols.forEach((c, j) => {
+      const rg = sh.getRange(r0, j + 1, nr, 1);
+      if (inputs.has(c)) rg.setBackground(RC_COLOR_.inputCell);
+      if ((o.wrap || []).indexOf(c) !== -1) rg.setWrap(true);
+      if (o.valid && o.valid[c]) rg.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(o.valid[c], true).setAllowInvalid(false).build());
+    });
+    if (o.height) sh.setRowHeights(r0, nr, o.height);
+  }
+  (o.widths || []).forEach((w, j) => { if (w) sh.setColumnWidth(j + 1, w * 7); });
+  const r1 = r0 + Math.max(nr, 1) - 1;
+  if (o.filter && nr) { if (sh.getFilter()) sh.getFilter().remove(); sh.getRange(row, 1, nr + 1, n).createFilter(); }
+  if (o.freeze) sh.setFrozenRows(row);
+  const col = name => cols.indexOf(name) + 1;
+  for (const c of (o.status || [])) rcStatusColors_(sh, sh.getRange(r0, col(c), Math.max(nr, 1), 1));
+  return { r0, r1, col, letter: name => rcCol_(col(name)) };
+}
+
+function rcCol_(n) { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+
+function rcStatusColors_(sh, rg) {
+  const rules = sh.getConditionalFormatRules();
+  const mk = (t, c) => SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo(t).setBackground(c).setRanges([rg]).build();
+  rules.push(mk('Hecho', RC_COLOR_.hecho), mk('En curso', RC_COLOR_.curso), mk('No aplica', RC_COLOR_.na),
+    mk('Aprobada', RC_COLOR_.hecho), mk('Rechazada', RC_COLOR_.na));
+  sh.setConditionalFormatRules(rules);
+}
+
+function rcTitleBlock_(sh, text, sub, width) {
+  sh.getRange('A1').setValue(text).setFontSize(14).setFontWeight('bold').setFontColor(RC_COLOR_.navy);
+  if (sub) {
+    const rg = sh.getRange(2, 1, 1, width || 10);
+    rg.merge(); rg.setValue(sub).setFontStyle('italic').setFontColor('#595959').setWrap(true).setVerticalAlignment('top');
+    sh.setRowHeight(2, 16 * Math.max(2, Math.ceil(sub.length / 170)));
+  }
+  sh.setHiddenGridlines(true);
+}
+
+function rcPara_(sh, row, text, o) {
+  o = o || {};
+  const rg = sh.getRange(row, 1, 1, o.width || 10);
+  rg.merge(); rg.setValue(text).setWrap(true).setVerticalAlignment('top');
+  if (o.bold) rg.setFontWeight('bold');
+  if (o.size) rg.setFontSize(o.size);
+  if (o.color) rg.setFontColor(o.color);
+  sh.setRowHeight(row, o.height || Math.max(18, 16 * (Math.ceil(text.length / 160) + (text.match(/\n/g) || []).length)));
+}
+
+function generarReporteCierre_(ss, general) {
+  const D = rcDatos_(ss, general);
+  const tz = Session.getScriptTimeZone();
+  const ahora = new Date();
+  const per = cleanCatalog_(general.periodoRevision) || cleanCatalog_(D.k.periodo);
+  const nombre = `Reporte de cierre toma de ramos ${per} - ${Utilities.formatDate(ahora, tz, 'yyyy-MM-dd HH.mm')}`;
+  const out = SpreadsheetApp.create(nombre);
+  const S = {};
+  const first = out.getSheets()[0]; first.setName(RC_.LEE); S.LEE = first;
+  for (const k of ['PLAN', 'DES', 'MOV', 'FLX', 'MEN', 'CUP', 'SOL', 'BAJ', 'OTR']) S[k] = out.insertSheet(RC_[k]);
+  for (const sh of Object.values(S)) sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).setFontFamily('Arial').setFontSize(10);
+  const q = name => `'${name}'`;
+  const HR = 4;
+  const fechaTxt = general.fechaLimiteDate && dateKey_(general.fechaLimiteDate) >= dateKey_(ahora) ? general.fechaLimite
+    : (!general.fechaLimiteDate && general.fechaLimiteDefinida ? general.fechaLimite : '');
+  const fechaVieja = general.fechaLimite;
+  const FECHA = `${q(RC_.PLAN)}!$C$6`;
+  const ESTS = RC_ESTADOS_;
+
+  /* 2 DESINSCRIBIR */
+  let sh = S.DES;
+  rcTitleBlock_(sh, 'Desinscribir: alumnos sin requisitos',
+    'Eliminar el NRC indicado y enviar el mensaje al estudiante. Hacer ANTES de los cambios de NRC (hoja 3): las eliminaciones liberan los cupos que usan esos cambios. ' +
+    'El mensaje toma la fecha límite escrita en la hoja 1 (celda C6). Columnas amarillas = las completa el equipo.', 14);
+  const desCols = ['N°', 'RUT', 'Nombre', 'Correo UANDES', 'Carrera', 'Plan', 'NRC a eliminar', 'Código', 'Asignatura', 'Motivo',
+    'Detalle (qué le falta)', 'Requisitos faltantes', 'Cursando en verano', 'Detectado hace',
+    'Mensaje al estudiante (listo para copiar)', 'Mensaje original (no editar)', 'Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones'];
+  const bD = rcBlock_(sh, HR, desCols, D.des, {
+    widths: [5, 11, 26, 26, 8, 11, 9, 9, 30, 26, 50, 18, 26, 10, 60, 10, 14, 13, 11, 11, 28],
+    inputs: ['Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones'],
+    wrap: ['Asignatura', 'Motivo', 'Detalle (qué le falta)', 'Cursando en verano', 'Mensaje al estudiante (listo para copiar)', 'Nombre'],
+    valid: { 'Estado eliminación': ESTS, 'Mensaje enviado': ['Sí', 'No', 'No aplica'] }, status: ['Estado eliminación'],
+    filter: true, freeze: true, height: 60 });
+  if (D.des.length) {
+    const cm = bD.letter('Mensaje al estudiante (listo para copiar)'), co = bD.letter('Mensaje original (no editar)');
+    const esc = s => asText_(s).replace(/"/g, '""');
+    // Formato automático (no texto) para que la fórmula se calcule
+    sh.getRange(bD.r0, bD.col('Mensaje al estudiante (listo para copiar)'), D.des.length, 1).setNumberFormat('0.###############').setFormulas(D.des.map((_, i) => {
+      const r = bD.r0 + i;
+      return [`=IF(${co}${r}="","Sin mensaje automático (requisito en verano): confirmar texto con Secretaría Académica antes de avisar",` +
+        `SUBSTITUTE(${co}${r},"${esc(fechaVieja)}",IF(${FECHA}="","[COMPLETAR FECHA EN HOJA 1, CELDA C6]",${FECHA})))`];
+    })).setWrap(true);
+    sh.hideColumns(bD.col('Mensaje original (no editar)'));
+  }
+
+  /* 3 CAMBIAR NRC */
+  sh = S.MOV;
+  rcTitleBlock_(sh, 'Cambiar al NRC correcto según su plan de estudios',
+    'El alumno cumple los requisitos, pero se inscribió en el código de otro plan. Eliminar el NRC actual e inscribir el NRC correcto (mismo curso). ' +
+    'Hacer DESPUÉS de las desinscripciones (hoja 2) y de abrir los cupos de la hoja 6, tabla A. Las filas con "Autorización por flexibilidad" requieren además el visto bueno de la hoja 4.', 13);
+  const movCols = ['N°', 'RUT', 'Nombre', 'Carrera', 'Plan', 'Asignatura', 'Código inscrito', 'NRC actual (eliminar)', 'Código de su plan',
+    'NRC correcto (inscribir)', 'Cupo en NRC destino', 'También requiere', 'Detalle', 'Responsable', 'Estado', 'Fecha', 'Observaciones'];
+  const bM = rcBlock_(sh, HR, movCols, D.mov, { widths: [5, 11, 26, 8, 11, 30, 11, 12, 11, 12, 30, 22, 55, 14, 12, 11, 28],
+    inputs: ['Responsable', 'Estado', 'Fecha', 'Observaciones'], wrap: ['Asignatura', 'Detalle', 'Cupo en NRC destino', 'Nombre', 'También requiere'],
+    valid: { Estado: ESTS }, status: ['Estado'], filter: true, freeze: true, height: 45 });
+
+  /* 4 FLEXIBILIDAD */
+  sh = S.FLX;
+  rcTitleBlock_(sh, 'Casos por flexibilidad: siguen inscritos si se autorizan',
+    'El alumno no cumple los requisitos de su plan, pero sí los de la lista flexible. Sigue inscrito si envía su carta por Banner (Comunicación Alumno Facultad) ' +
+    'y la Facultad lo autoriza. Revisar la carta, registrar la decisión y, si no se autoriza, desinscribir. Si "Además cambiar a NRC" tiene valor, el cambio está en la hoja 3.', 12);
+  const flxCols = ['N°', 'RUT', 'Nombre', 'Correo UANDES', 'Carrera', 'Plan', 'Asignatura', 'Código', 'NRC inscrito', 'Además cambiar a NRC',
+    'Por qué es flexibilidad', '¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones'];
+  const bF = rcBlock_(sh, HR, flxCols, D.flx, { widths: [5, 11, 26, 26, 8, 11, 30, 10, 10, 12, 70, 13, 16, 14, 12, 11, 28],
+    inputs: ['¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones'], wrap: ['Asignatura', 'Por qué es flexibilidad', 'Nombre'],
+    valid: { '¿Tiene carta en Banner?': ['Sí', 'No'], 'Decisión': ['Autorizar', 'Desinscribir', 'Esperar carta'], Estado: ESTS },
+    status: ['Estado'], filter: true, freeze: true, height: 60 });
+
+  /* 5 MENCIÓN Y FUERA PE */
+  sh = S.MEN;
+  rcTitleBlock_(sh, 'Cursos de otra mención o fuera del plan de estudios',
+    'Casos que necesitan una decisión de la jefatura de carrera: aceptar el curso (como electivo u optativo) o desinscribirlo. Registrar la decisión antes de actuar.', 11);
+  const menCols = ['N°', 'Tipo', 'RUT', 'Nombre', 'Carrera', 'Plan', 'Mención', 'NRC', 'Código', 'Asignatura', 'Problema', 'Decisión', 'Responsable', 'Estado', 'Observaciones'];
+  const bN = rcBlock_(sh, HR, menCols, D.men, { widths: [5, 26, 11, 26, 8, 12, 9, 8, 10, 32, 60, 16, 14, 12, 28],
+    inputs: ['Decisión', 'Responsable', 'Estado', 'Observaciones'], wrap: ['Problema', 'Asignatura', 'Tipo', 'Nombre'],
+    valid: { 'Decisión': ['Aceptar', 'Desinscribir', 'Consultar jefatura'], Estado: ESTS }, status: ['Estado'], filter: true, freeze: true, height: 45 });
+
+  /* 6 CUPOS */
+  sh = S.CUP;
+  rcTitleBlock_(sh, 'Cupos: qué abrir y qué decidir',
+    'Tres tablas en orden de ejecución. Los cupos "tras correcciones" ya descuentan las desinscripciones (hoja 2) y suman los cambios de NRC (hoja 3).', 12);
+  let row = 4;
+  rcPara_(sh, row++, 'A. Cupos necesarios para ejecutar los cambios de NRC (hacer antes de la hoja 3)', { bold: true, size: 11, color: RC_COLOR_.navy, width: 12 });
+  rcPara_(sh, row++, `Si se desinscribe primero, hay que abrir ${D.k.abrirB} cupo(s) en ${D.k.nrcAbrirB} NRC; en el resto las desinscripciones liberan el espacio.`, { width: 12 });
+  const aCols = ['NRC destino', 'Código', 'Asignatura', 'Lista cruzada', 'Cupos hoy', 'Inscritos hoy', 'Llegan por cambio de NRC', 'Salen por desinscripción',
+    'Cupos a abrir (si se desinscribe primero)', 'Capacidad sala menor', 'Cómo hacerlo', 'Responsable', 'Estado', 'Observaciones'];
+  const bA = rcBlock_(sh, row, aCols, D.cupA, { widths: [11, 10, 26, 10, 9, 9, 11, 13, 14, 11, 45, 14, 12, 26],
+    inputs: ['Responsable', 'Estado', 'Observaciones'], wrap: ['Cómo hacerlo', 'Asignatura'], valid: { Estado: ESTS }, status: ['Estado'], zebra: false });
+  row = bA.r1 + 3;
+  rcPara_(sh, row++, 'B. Cursos que quedan sobre su capacidad al sumar las solicitudes de Sección Cerrada (decide la jefatura)', { bold: true, size: 11, color: RC_COLOR_.navy, width: 12 });
+  rcPara_(sh, row++, '"Cupos que admite la sala" = capacidad de la sala más chica del curso menos los cupos actuales. Si es 0, hay que cambiar de sala, abrir otra sección o no aprobar.', { width: 12 });
+  const bCols = ['NRC', 'Código', 'Asignatura', 'Cupos', 'Inscritos tras correcciones', 'Solicitudes válidas (Sección Cerrada)', 'Cupos faltantes', 'Alternativa',
+    'Sala menor', 'Capacidad sala', 'Cupos que admite la sala', 'Acción sugerida', 'Decisión', 'Responsable', 'Estado'];
+  const bB = rcBlock_(sh, row, bCols, D.cupB, { inputs: ['Decisión', 'Responsable', 'Estado'], wrap: ['Acción sugerida', 'Alternativa', 'Asignatura'],
+    valid: { 'Decisión': ['Abrir cupos', 'Reubicar', 'Cambiar sala', 'Nueva sección', 'No aprobar'], Estado: ESTS }, status: ['Estado'], zebra: false, height: 45 });
+  row = bB.r1 + 3;
+  rcPara_(sh, row++, 'C. NRC sin cupos para todas las solicitudes válidas (Sección Cerrada, Créditos y Tope de horario)', { bold: true, size: 11, color: RC_COLOR_.navy, width: 12 });
+  rcPara_(sh, row++, 'Incluye todas las categorías de solicitud. Ordenado por solicitudes sin cupo: los primeros son los candidatos a ampliar o abrir una nueva sección.', { width: 12 });
+  const cCols = ['NRC', 'Código', 'Asignatura', 'Solicitudes válidas (todas las categorías)', 'Por categoría', 'Cupos libres tras correcciones', 'Solicitudes sin cupo',
+    'Alternativa del curso', 'Decisión', 'Responsable', 'Estado'];
+  const bC = rcBlock_(sh, row, cCols, D.cupC, { inputs: ['Decisión', 'Responsable', 'Estado'], wrap: ['Por categoría', 'Alternativa del curso', 'Asignatura'],
+    valid: { 'Decisión': ['Ampliar cupos', 'Nueva sección', 'Reubicar en alternativa', 'Priorizar y rechazar resto'], Estado: ESTS }, status: ['Estado'], zebra: false, height: 30 });
+  [11, 10, 26, 11, 30, 12, 11, 40, 12, 12, 12, 45, 18, 14, 12].forEach((w, j) => sh.setColumnWidth(j + 1, w * 7));
+  sh.setFrozenRows(2);
+
+  /* 7 SOLICITUDES */
+  sh = S.SOL;
+  rcTitleBlock_(sh, 'Solicitudes especiales pendientes: qué responder en Banner',
+    'Solo solicitudes en estado "Pendiente". "Aprobar en NRC X": hay cupo y la auditoría la valida (si el NRC autorizado difiere del solicitado, el alumno pidió el código de otro plan). ' +
+    '"Priorizar": hay menos cupos que solicitudes. "Sin cupo": aprobar solo si se decide ampliar (hoja 6, tabla C). "Rechazar": ver el motivo.', 14);
+  const sCols = ['N°', 'Acción sugerida', 'RUT', 'Nombre', 'Carrera', 'Categoría', 'Asignatura', 'Código', 'NRC solicitado', 'NRC donde se autoriza',
+    'Cupos tras correcciones', 'Resultado auditoría', 'Motivo de rechazo', 'Observaciones de la auditoría', 'Motivo del alumno', 'Responsable', 'Estado en Banner', 'Fecha', 'Comentario'];
+  const bS = rcBlock_(sh, HR, sCols, D.sol, { widths: [5, 30, 11, 26, 8, 15, 28, 10, 10, 11, 22, 14, 40, 40, 45, 14, 14, 11, 28],
+    inputs: ['Responsable', 'Estado en Banner', 'Fecha', 'Comentario'],
+    wrap: ['Acción sugerida', 'Asignatura', 'Motivo de rechazo', 'Observaciones de la auditoría', 'Motivo del alumno', 'Nombre', 'Cupos tras correcciones'],
+    valid: { 'Estado en Banner': ['Pendiente', 'Aprobada', 'Rechazada', 'En espera'] }, status: ['Estado en Banner'], filter: true, freeze: true, height: 60 });
+  if (D.sol.length) {
+    const ac = bS.letter('Acción sugerida'), rg = sh.getRange(bS.r0, bS.col('Acción sugerida'), D.sol.length, 1);
+    const rules = sh.getConditionalFormatRules();
+    const f = (expr, c) => SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied(expr).setBackground(c).setRanges([rg]).build();
+    rules.push(f(`=LEFT($${ac}${bS.r0},7)="Aprobar"`, RC_COLOR_.green), f(`=LEFT($${ac}${bS.r0},8)="Rechazar"`, RC_COLOR_.red),
+      f(`=OR(LEFT($${ac}${bS.r0},3)="Sin",LEFT($${ac}${bS.r0},9)="Priorizar")`, RC_COLOR_.inputCell));
+    sh.setConditionalFormatRules(rules);
+  }
+
+  /* 8 BAJA INSCRIPCIÓN */
+  sh = S.BAJ;
+  rcTitleBlock_(sh, `Cursos con menos de ${general.umbralBajas} inscritos`,
+    'Ordenados por urgencia. "Única sección del curso": decidir si se dicta. "Hay otra sección con cupos": evaluar fusión. ' +
+    '"Primer año" (códigos de REPORTE_CIERRE_PRIMER_ANO) y "Sin cupos asignados": no requieren acción (ya marcados como No aplica).', 10);
+  const jCols = ['Categoría', 'Curso (LC o NRC)', 'NRC', 'Código(s)', 'Asignatura', 'Cupos', 'Inscritos hoy', 'Inscritos con solicitudes válidas',
+    'Otras secciones con cupos', 'Acción sugerida', 'Decisión', 'Responsable', 'Estado'];
+  const bJ = rcBlock_(sh, HR, jCols, D.baj, { widths: [24, 14, 16, 18, 38, 8, 9, 12, 45, 40, 18, 14, 12],
+    inputs: ['Decisión', 'Responsable', 'Estado'], wrap: ['Asignatura', 'Acción sugerida', 'Otras secciones con cupos', 'Código(s)', 'NRC'],
+    valid: { 'Decisión': ['Se dicta', 'Fusionar', 'Cerrar', 'Consultar jefatura'], Estado: ESTS }, status: ['Estado'], filter: true, freeze: true, height: 30 });
+
+  /* 9 OTROS */
+  sh = S.OTR;
+  rcTitleBlock_(sh, 'Otros detalles (información, sin acción inmediata)', null, 8);
+  row = 3;
+  rcPara_(sh, row++, 'A. Requisitos validados con CAPP adicional (RA307): quedan inscritos, no requieren acción', { bold: true, size: 11, color: RC_COLOR_.navy, width: 8 });
+  let b = rcBlock_(sh, row, ['RUT', 'Carrera', 'Plan', 'NRC', 'Código', 'Asignatura', 'Requisito acreditado con'], D.capp, { wrap: ['Requisito acreditado con'], zebra: false });
+  row = b.r1 + 3;
+  rcPara_(sh, row++, 'B. Pares de asignaturas con topes de horario frecuentes (4 o más solicitudes válidas): insumo para la programación del próximo período', { bold: true, size: 11, color: RC_COLOR_.navy, width: 8 });
+  b = rcBlock_(sh, row, ['Asignatura A', 'Título A', 'Asignatura B', 'Título B', 'Estudiantes con solicitud válida', 'Tipo de tope', 'Carreras'], D.topes, { wrap: ['Título A', 'Título B'], zebra: false });
+  row = b.r1 + 3;
+  rcPara_(sh, row++, 'C. Alertas de datos', { bold: true, size: 11, color: RC_COLOR_.navy, width: 8 });
+  b = rcBlock_(sh, row, ['Alerta', 'Cantidad', 'Detalle y qué hacer'], D.alertas, { wrap: ['Detalle y qué hacer', 'Alerta'], zebra: false, height: 48 });
+  [30, 10, 110, 30, 14, 20, 40].forEach((w, j) => sh.setColumnWidth(j + 1, w * 7));
+
+  /* 1 PLAN DE ACCIÓN */
+  sh = S.PLAN;
+  rcTitleBlock_(sh, `Plan de acción · Toma de ramos ${per}`, null, 9);
+  rcPara_(sh, 2, `Corte: auditoría ejecutada el ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')}. Ejecutar los pasos en orden. El avance se calcula solo a partir de la columna Estado de cada hoja.`, { width: 9 });
+  sh.getRange('A4').setValue('DATO QUE FALTA SI LA CELDA C6 ESTÁ EN ROJO').setFontWeight('bold').setFontColor('#c00000');
+  sh.getRange('A6:B6').merge().setValue('Fecha límite para solicitudes por canal alternativo').setFontWeight('bold').setWrap(true);
+  sh.getRange('C6').setNumberFormat('@').setValue(fechaTxt).setBackground(RC_COLOR_.input).setFontWeight('bold')
+    .setBorder(true, true, true, true, false, false);
+  sh.getRange('D6:I6').merge().setValue('Escribir como texto, igual que en el mensaje (ej.: "lunes 05 de enero"). Reemplaza la fecha en los mensajes de la hoja 2. ' +
+    'Escribir la misma fecha en CONFIG_GENERAL > FECHA_LIMITE_SOLICITUDES del archivo de auditoría.').setFontStyle('italic').setFontColor('#595959').setWrap(true);
+  sh.setRowHeight(6, 48);
+  const rC6 = sh.getRange('C6');
+  sh.setConditionalFormatRules(sh.getConditionalFormatRules().concat([SpreadsheetApp.newConditionalFormatRule().whenCellEmpty().setBackground(RC_COLOR_.alarm).setRanges([rC6]).build()]));
+  const D0 = HR + 1;
+  const cnt = (name, colL, r0, r1) => `COUNTA(${q(name)}!${colL}${r0}:${colL}${r1})`;
+  const done = (name, colL, r0, r1) => `COUNTIF(${q(name)}!${colL}${r0}:${colL}${r1},"Hecho")+COUNTIF(${q(name)}!${colL}${r0}:${colL}${r1},"No aplica")`;
+  const lastOf = (blk, n) => Math.max(blk.r0, blk.r0 + n - 1);
+  const dN = lastOf(bD, D.des.length), mN = lastOf(bM, D.mov.length), fN = lastOf(bF, D.flx.length), nN = lastOf(bN, D.men.length),
+    sN = lastOf(bS, D.sol.length), jN = lastOf(bJ, D.baj.length);
+  const desE = bD.letter('Estado eliminación'), desM = bD.letter('Mensaje enviado'), solE = bS.letter('Estado en Banner'), solA = bS.letter('Acción sugerida');
+  const steps = [
+    ['0', 'Definir la fecha límite (celda C6) y corregirla en CONFIG_GENERAL del archivo de auditoría.', RC_.PLAN, '=1', '=IF(C6="",0,1)', 'Operativo'],
+    ['1', 'Desinscribir a los alumnos sin requisitos (eliminar el NRC indicado).', RC_.DES, `=${cnt(RC_.DES, 'B', D0, dN)}`, `=${done(RC_.DES, desE, D0, dN)}`, 'Operativo'],
+    ['2', 'Enviar el mensaje a cada alumno desinscrito (columna "Mensaje al estudiante").', RC_.DES,
+      `=COUNTIF(${q(RC_.DES)}!${desM}${D0}:${desM}${dN},"<>No aplica")-COUNTBLANK(${q(RC_.DES)}!${desM}${D0}:${desM}${dN})`, `=COUNTIF(${q(RC_.DES)}!${desM}${D0}:${desM}${dN},"Sí")`, 'Operativo'],
+    ['3', 'Abrir o rebalancear los cupos de los NRC de destino (tabla A).', RC_.CUP,
+      `=${cnt(RC_.CUP, 'A', bA.r0, lastOf(bA, D.cupA.length))}`, `=${done(RC_.CUP, bA.letter('Estado'), bA.r0, lastOf(bA, D.cupA.length))}`, 'Operativo'],
+    ['4', 'Cambiar a los alumnos al NRC correcto según su plan.', RC_.MOV, `=${cnt(RC_.MOV, 'B', D0, mN)}`, `=${done(RC_.MOV, bM.letter('Estado'), D0, mN)}`, 'Operativo'],
+    ['5', 'Revisar cartas y autorizar (o desinscribir) los casos por flexibilidad.', RC_.FLX, `=${cnt(RC_.FLX, 'B', D0, fN)}`, `=${done(RC_.FLX, bF.letter('Estado'), D0, fN)}`, 'Requiere autorización'],
+    ['6', 'Resolver cursos de otra mención y cursos fuera del plan.', RC_.MEN, `=${cnt(RC_.MEN, 'B', D0, nN)}`, `=${done(RC_.MEN, bN.letter('Estado'), D0, nN)}`, 'Requiere decisión'],
+    ['7', 'Decidir cupos de los cursos sobre capacidad (tabla B).', RC_.CUP,
+      `=${cnt(RC_.CUP, 'A', bB.r0, lastOf(bB, D.cupB.length))}`, `=${done(RC_.CUP, bB.letter('Estado'), bB.r0, lastOf(bB, D.cupB.length))}`, 'Requiere decisión'],
+    ['8', 'Decidir los NRC sin cupo para todas las solicitudes (tabla C, de arriba hacia abajo).', RC_.CUP,
+      `=${cnt(RC_.CUP, 'A', bC.r0, lastOf(bC, D.cupC.length))}`, `=${done(RC_.CUP, bC.letter('Estado'), bC.r0, lastOf(bC, D.cupC.length))}`, 'Requiere decisión'],
+    ['9', 'Responder las solicitudes especiales en Banner según la acción sugerida.', RC_.SOL, `=${cnt(RC_.SOL, 'C', D0, sN)}`,
+      `=COUNTIF(${q(RC_.SOL)}!${solE}${D0}:${solE}${sN},"Aprobada")+COUNTIF(${q(RC_.SOL)}!${solE}${D0}:${solE}${sN},"Rechazada")`, 'Operativo'],
+    ['10', 'Decidir los cursos con baja inscripción.', RC_.BAJ, `=${cnt(RC_.BAJ, 'A', D0, jN)}`, `=${done(RC_.BAJ, bJ.letter('Estado'), D0, jN)}`, 'Requiere decisión'],
+    ['11', 'Volver a ejecutar la auditoría (menú Auditoría > Ejecutar auditoría completa) y revisar CAMBIOS_DEL_DIA: los casos corregidos deben pasar a RESUELTO.', 'Archivo de auditoría', '', '', 'Operativo']
+  ];
+  const rs = 8;
+  const stHdr = ['Paso', 'Qué hacer', 'Hoja', 'Total', 'Hechos', 'Avance', 'Tipo', 'Responsable', 'Observaciones'];
+  rcBlock_(sh, rs, stHdr, [], { inputs: ['Responsable', 'Observaciones'] });
+  const gid = {}; for (const k of Object.keys(S)) gid[RC_[k]] = S[k].getSheetId();
+  const vals = steps.map((st, i) => {
+    const r = rs + 1 + i;
+    const hoja = gid[st[2]] !== undefined ? `=HYPERLINK("#gid=${gid[st[2]]}","${st[2]}")` : st[2];
+    return [st[0], st[1], hoja, st[3], st[4], st[4] ? `=IF(D${r}=0,0,E${r}/D${r})` : '', st[5], '', ''];
+  });
+  const stR = sh.getRange(rs + 1, 1, vals.length, stHdr.length);
+  stR.setValues(vals).setWrap(true).setVerticalAlignment('top').setBorder(true, true, true, true, true, true, '#bfbfbf', SpreadsheetApp.BorderStyle.SOLID);
+  sh.getRange(rs + 1, 6, vals.length, 1).setNumberFormat('0%');
+  sh.getRange(rs + 1, 8, vals.length, 2).setBackground(RC_COLOR_.inputCell);
+  sh.getRange(rs + 1, 1, vals.length, 1).setHorizontalAlignment('center');
+  sh.getRange(rs + 1, 4, vals.length, 3).setHorizontalAlignment('center');
+  sh.setRowHeights(rs + 1, vals.length, 34);
+  sh.setConditionalFormatRules(sh.getConditionalFormatRules().concat([SpreadsheetApp.newConditionalFormatRule().whenNumberEqualTo(1)
+    .setBackground(RC_COLOR_.hecho).setRanges([sh.getRange(rs + 1, 6, vals.length, 1)]).build()]));
+  [6, 62, 22, 8, 8, 9, 20, 16, 30].forEach((w, j) => sh.setColumnWidth(j + 1, w * 7));
+
+  // Cifras clave
+  const K = D.k;
+  let kr = rs + vals.length + 2;
+  rcPara_(sh, kr, 'Cifras clave del corte', { bold: true, size: 11, color: RC_COLOR_.navy, width: 9 });
+  const kpi = [
+    ['Inscripciones auditadas', K.inscripciones, `de ${K.inscritos} alumnos`],
+    ['Casos abiertos', K.casos, `${D.des.length} desinscribir · ${K.movSolo} cambiar NRC · ${D.flx.length} flexibilidad (${K.flxMov} también cambian NRC) · ${K.menCasos} mención`],
+    ['Solicitudes especiales pendientes', `=${cnt(RC_.SOL, 'C', D0, sN)}`, `Válidas: ${K.solVal} · No válidas: ${K.solNo}`],
+    ['  · con acción "Aprobar"', `=COUNTIF(${q(RC_.SOL)}!${solA}${D0}:${solA}${sN},"Aprobar*")`, 'hay cupo tras las correcciones'],
+    ['  · sin cupo suficiente', `=COUNTIF(${q(RC_.SOL)}!${solA}${D0}:${solA}${sN},"Sin cupo*")+COUNTIF(${q(RC_.SOL)}!${solA}${D0}:${solA}${sN},"Priorizar*")`, 'dependen de la hoja 6, tabla C'],
+    ['NRC críticos hoy (≥ umbral de ocupación)', K.criticos, `${K.criticosResueltos} se resuelven solos con las correcciones`],
+    [`Cursos con menos de ${general.umbralBajas} inscritos`, D.baj.length, `${K.bajDec} requieren decisión; ${K.bajNA} son de primer año o sin cupos asignados`]
+  ];
+  rcBlock_(sh, kr + 1, ['Indicador', 'Valor', 'Comentario'].concat(['', '', '', '', '', '']).slice(0, 3), [], {});
+  const kRange = sh.getRange(kr + 2, 1, kpi.length, 3);
+  kRange.setValues(kpi).setBorder(true, true, true, true, true, true, '#bfbfbf', SpreadsheetApp.BorderStyle.SOLID);
+  sh.getRange(kr + 2, 2, kpi.length, 1).setFontWeight('bold').setHorizontalAlignment('center').setNumberFormat('#,##0');
+  sh.getRange(kr + 2, 3, kpi.length, 1).setFontColor('#595959');
+
+  /* 0 LÉEME */
+  sh = S.LEE;
+  [14, 22, 14, 14, 16, 12, 12, 24, 10, 10, 10, 10].forEach((w, j) => sh.setColumnWidth(j + 1, w * 7));
+  rcTitleBlock_(sh, `Auditoría de toma de ramos ${per} · Reporte de cierre para el equipo`, null, 12);
+  row = 3;
+  const P = (t, o) => rcPara_(sh, row++, t, Object.assign({ width: 12 }, o || {}));
+  const H = t => P(t, { bold: true, size: 11, color: RC_COLOR_.navy });
+  H('Para qué sirve');
+  P(`Este archivo dice qué hacer con cada alumno y curso que dejó la auditoría al cierre de la toma de ramos (${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy')}). ` +
+    'Cada hoja es una lista de trabajo: se completa la fila y se marca el Estado. El avance se ve en la hoja 1.');
+  H('Cómo usarlo');
+  P('1. Ir a la hoja 1 PLAN DE ACCIÓN y revisar la celda C6 (fecha límite). Si está en rojo, escribir la fecha: sin ella los mensajes a estudiantes quedan incompletos.\n' +
+    '2. Ejecutar los pasos en el orden de la hoja 1. El orden importa: primero desinscribir, después abrir cupos, después cambiar NRC.\n' +
+    '3. En cada hoja, completar solo las columnas amarillas: Responsable, Estado (lista desplegable), Fecha y Observaciones.\n' +
+    '4. Los pasos marcados "Requiere decisión" o "Requiere autorización" no se ejecutan sin el visto bueno de la jefatura de carrera.\n' +
+    '5. Al terminar cada día, volver a ejecutar la auditoría y revisar CAMBIOS_DEL_DIA en el archivo de auditoría.', { height: 90 });
+  H('Colores');
+  P('Encabezado azul = dato de la auditoría (no editar). Encabezado y celdas amarillas = las completa el equipo. Estado verde = Hecho; amarillo = En curso; gris = No aplica. ' +
+    'En la hoja 7, la acción sugerida va en verde (aprobar), amarillo (depende de cupos) o rojo (rechazar).');
+  H('Ejemplo de una fila completada (hoja 3 CAMBIAR NRC)');
+  rcBlock_(sh, row, ['RUT', 'Asignatura', 'NRC actual (eliminar)', 'NRC correcto (inscribir)', 'Responsable', 'Estado', 'Fecha', 'Observaciones'],
+    [['12345678-9', 'MECANICA Y ONDAS', '5815', '7942', 'Nombre Apellido', 'Hecho', '19-12-2026', 'Cambio hecho en Banner']],
+    { inputs: ['Responsable', 'Estado', 'Fecha', 'Observaciones'], zebra: false });
+  sh.getRange(row + 1, 1, 1, 8).setFontStyle('italic').setFontColor('#595959');
+  row += 3;
+  H('Qué contiene cada hoja');
+  const desc = [
+    [RC_.PLAN, 'Pasos en orden, avance de cada uno y cifras clave. Aquí va la fecha límite.'],
+    [RC_.DES, `${D.des.length} inscripciones a eliminar por requisitos faltantes o requisito en verano, con el mensaje listo para el estudiante.`],
+    [RC_.MOV, `${D.mov.length} alumnos inscritos en el código de otro plan: pasar al NRC correcto.`],
+    [RC_.FLX, `${D.flx.length} alumnos que solo cumplen por la lista flexible: siguen inscritos si se autoriza su carta.`],
+    [RC_.MEN, `${D.men.length} casos de cursos de otra mención o fuera del plan: requieren decisión.`],
+    [RC_.CUP, 'Cupos a abrir para las correcciones (A), cursos sobre capacidad (B) y NRC sin cupo para las solicitudes (C).'],
+    [RC_.SOL, `${D.sol.length} solicitudes especiales pendientes con la respuesta sugerida.`],
+    [RC_.BAJ, `${D.baj.length} cursos con baja inscripción, clasificados por acción.`],
+    [RC_.OTR, 'Validados con CAPP adicional, topes de horario frecuentes y alertas de datos.']
+  ];
+  rcBlock_(sh, row, ['Hoja', 'Contenido'], [], {});
+  sh.getRange(row, 2, 1, 11).merge();
+  for (const [nm, de] of desc) {
+    row++;
+    sh.getRange(row, 1).setFormula(`=HYPERLINK("#gid=${gid[nm]}","${nm}")`).setFontColor(RC_COLOR_.link).setFontWeight('bold');
+    sh.getRange(row, 2, 1, 11).merge().setValue(de).setWrap(true);
+  }
+  row += 2;
+  H('Glosario');
+  const glos = [
+    ['NRC correcto', 'Sección del mismo curso con el código del plan de estudios del alumno (misma lista cruzada).'],
+    ['Lista cruzada (LC)', 'Grupo de NRC con distinto código que se dictan juntos. Los cupos se pueden mover entre NRC de la misma LC sin cambiar el total.'],
+    ['Requisito en verano', 'El alumno está cursando el requisito en verano. Según la regla vigente, igual se desinscribe.'],
+    ['Flexibilidad', 'El alumno no cumple los requisitos de su plan, pero sí los de la lista flexible. Necesita carta por Banner y autorización de la Facultad.'],
+    ['Sección paralela / alternativa', 'Paralela: otra sección del mismo curso en el mismo horario. Alternativa: otro horario o un curso equivalente.'],
+    ['Cupos tras correcciones', 'Cupos libres del NRC después de desinscribir (hoja 2), cambiar NRC (hoja 3) y abrir los cupos de la tabla A (hoja 6).']
+  ];
+  for (const [g_, de] of glos) {
+    sh.getRange(row, 1).setValue(g_).setFontWeight('bold').setVerticalAlignment('top').setWrap(true);
+    sh.getRange(row, 2, 1, 11).merge().setValue(de).setWrap(true).setVerticalAlignment('top');
+    sh.setRowHeight(row, 30); row++;
+  }
+  row++;
+  P(`Fuente: ${ss.getName()} (auditoría de toma de ramos, Apps Script, repositorio AUDITORIA-TOMA-DE-RAMOS), ejecución del ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')}. ` +
+    'Las cifras no se actualizan solas: si se vuelve a ejecutar la auditoría, los casos nuevos aparecen en ALUMNOS_SIN_REQUISITOS del archivo de auditoría.', { color: '#595959' });
+
+  // Pestañas y orden
+  S.LEE.setTabColor(RC_COLOR_.navy); S.PLAN.setTabColor('#c00000');
+  for (const k of ['DES', 'MOV', 'FLX', 'MEN', 'CUP', 'SOL', 'BAJ', 'OTR']) S[k].setTabColor('#8ea9db');
+  out.setActiveSheet(S.LEE);
+  SpreadsheetApp.flush();
+
+  // Carpeta y copia .xlsx
+  const file = DriveApp.getFileById(out.getId());
+  let folder = null;
+  try {
+    folder = general.reporteCarpetaId ? DriveApp.getFolderById(general.reporteCarpetaId)
+      : DriveApp.getFileById(ss.getId()).getParents().next();
+    file.moveTo(folder);
+  } catch (e) {
+    D.avisos.push(`No se pudo mover el reporte a la carpeta (${e.message}); quedó en Mi unidad.`);
+  }
+  let xlsxUrl = '';
+  if (general.reporteXlsx) {
+    try {
+      const resp = UrlFetchApp.fetch(`https://docs.google.com/spreadsheets/d/${out.getId()}/export?format=xlsx`,
+        { headers: { Authorization: `Bearer ${ScriptApp.getOAuthToken()}` }, muteHttpExceptions: true });
+      if (resp.getResponseCode() !== 200) throw new Error(`HTTP ${resp.getResponseCode()}`);
+      const blob = resp.getBlob().setName(`${nombre}.xlsx`);
+      const x = folder ? folder.createFile(blob) : DriveApp.createFile(blob);
+      xlsxUrl = x.getUrl();
+    } catch (e) {
+      D.avisos.push(`No se pudo crear la copia .xlsx (${e.message}); se puede descargar desde Archivo > Descargar.`);
+    }
+  }
+  return { url: out.getUrl(), id: out.getId(), xlsxUrl, avisos: D.avisos };
 }
 
 /* =========================
