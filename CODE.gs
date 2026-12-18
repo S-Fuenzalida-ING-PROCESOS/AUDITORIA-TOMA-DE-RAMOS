@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v17 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v18.1 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -24,6 +24,18 @@
  *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
  *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
  *   homologación por carrera).
+ *
+ * Novedades v18:
+ *   - Menciones: el UG101 trae ahora MENCION 1 y MENCION 2. Se leen ambas
+ *     (y también MENCION / MENCIÓN si existe); antes se buscaba solo la
+ *     columna MENCION, ningún alumno quedaba con mención y los cursos de
+ *     mención y electivos no se validaban (y sus casos se daban por resueltos).
+ *   - Alertas nuevas en RESUMEN: UG101 sin columna de mención, ninguna mención
+ *     reconocida, y FECHA_LIMITE_SOLICITUDES vencida o sin definir (se cita en
+ *     el mensaje al estudiante).
+ *   - RESUMEN: cada celda recibe su formato (número, fecha o texto) antes de
+ *     escribirse, para que los números no aparezcan como fecha (ej. "Casos
+ *     abiertos" se veía como 06-09-1900). (v18.1)
  *
  * Novedades v17:
  *   - Hojas ESTADO NRC TRAS AUDITORIA y ESTADO CURSOS TRAS AUDITORIA: cómo
@@ -439,6 +451,7 @@ function ejecutarAuditoria() {
     const createdCfg = ensureConfigSheets_(ss);
     const ctx = loadContext_(ss);
     const result = analyze_(ctx);
+    result.alerts.push(...controlAlerts_(ctx));
     result.solicitudes = analyzeSolicitudes_(ss, ctx, result);
     if (result.solicitudes.disponible) result.alerts.push(...result.solicitudes.alerts);
     const tracking = applyTracking_(ss, ctx, result);
@@ -472,6 +485,40 @@ function ejecutarAuditoria() {
   }
 }
 
+/**
+ * Controles previos que deben revisarse antes de actuar sobre los resultados:
+ * lectura de menciones del UG101 y fecha límite citada en el mensaje.
+ */
+function controlAlerts_(ctx) {
+  const alerts = [];
+  const g = ctx.general;
+
+  // Menciones
+  if (g.validarMencion && ctx.hasAlumnos) {
+    if (!ctx.mencionCols || !ctx.mencionCols.length) {
+      alerts.push(['UG101 SIN COLUMNA DE MENCION', SH.R_VIGENTES,
+        'No se encontró MENCION, MENCION 1 ni MENCION 2: no se validan cursos de mención ni electivos por mención, ' +
+        'y los casos de mención abiertos se darán por resueltos. Revisar el formato del UG101 antes de actuar.']);
+    } else if (ctx.mencionByRut.size === 0) {
+      alerts.push(['MENCIONES NO RECONOCIDAS', `columnas: ${ctx.mencionCols.join(', ')}`,
+        'El UG101 trae columnas de mención, pero ninguna coincide con la hoja MENCIONES: revisar los nombres en MENCIONES.']);
+    }
+  }
+
+  // Fecha límite del mensaje al estudiante
+  if (!g.fechaLimiteDefinida) {
+    alerts.push(['FECHA LIMITE SIN DEFINIR', 'FECHA_LIMITE_SOLICITUDES',
+      'El mensaje al estudiante dirá "(fecha por definir)". Completar el parámetro en CONFIG_GENERAL.']);
+  } else if (g.fechaLimiteDate) {
+    const lim = dateKey_(g.fechaLimiteDate);
+    if (lim < ctx.todayKey) {
+      alerts.push(['FECHA LIMITE VENCIDA', lim,
+        `FECHA_LIMITE_SOLICITUDES (${g.fechaLimite}) es anterior a hoy y se cita en el mensaje al estudiante. Actualizarla en CONFIG_GENERAL antes de enviar mensajes.`]);
+    }
+  }
+  return alerts;
+}
+
 /* =========================
    CONFIGURACIÓN
 ========================= */
@@ -503,10 +550,12 @@ function ensureGeneralParams_(ss) {
 function readGeneralConfig_(ss) {
   const data = mustGetSheet_(ss, SH.CFG_GENERAL).getDataRange().getValues();
   const map = new Map();
+  const dates = new Map();
   for (let i = 1; i < data.length; i++) {
     const k = asText_(data[i][0]).trim().toUpperCase();
     if (!k) continue;
     const v = data[i][1];
+    if (v instanceof Date) dates.set(k, v);
     map.set(k, v instanceof Date ? formatFechaEs_(v) : asText_(v).trim());
   }
   const get = (k, def) => (map.has(k) && map.get(k) !== '') ? map.get(k) : def;
@@ -517,6 +566,8 @@ function readGeneralConfig_(ss) {
     periodoRevision: get('PERIODO_REVISION', ''),
     categoriaSolicitudes: get('CATEGORIA_SOLICITUDES', 'Toma de Ramos'),
     fechaLimite: get('FECHA_LIMITE_SOLICITUDES', '(fecha por definir)'),
+    fechaLimiteDate: dates.get('FECHA_LIMITE_SOLICITUDES') || null,
+    fechaLimiteDefinida: get('FECHA_LIMITE_SOLICITUDES', '') !== '',
     hojasSoloEquivalencia: splitList_(get('HOJAS_SOLO_EQUIVALENCIA', '')),
     prefijosIngenieria: new Set(splitList_(get('PREFIJOS_INGENIERIA', 'ING,ICI,ICC,ICE,IOC,ICA,ICQ')).map(x => x.toUpperCase())),
     prefijoHomologacion: get('PREFIJO_HOMOLOGACION', 'HOMOLOGACION'),
@@ -824,6 +875,7 @@ function loadContext_(ss) {
   // Carrera y mención: UG101 (alumnos vigentes) si está disponible; si no, RA311.
   const carreraByRut = new Map(cum.carreraByRut);
   const mencionByRut = new Map();
+  const mencionCols = inputs.alumnos ? (inputs.alumnos.mencionCols || []) : [];
   if (inputs.alumnos) {
     const h = headerIndex_(inputs.alumnos[0]);
     for (let i = 1; i < inputs.alumnos.length; i++) {
@@ -851,7 +903,8 @@ function loadContext_(ss) {
     summerPeriod: inputs.summerPeriod,
     sources: inputs.sources,
     inputAlerts: inputs.alerts,
-    hasAlumnos: !!inputs.alumnos
+    hasAlumnos: !!inputs.alumnos,
+    mencionCols
   };
 }
 
@@ -1249,14 +1302,27 @@ function scheduleSlots_(r, g, days) {
   return out.join('; ');
 }
 
-/** UG101 -> RUT, CARRERA, PERIODO CATALOGO, MENCION */
+/**
+ * UG101 -> RUT, CARRERA, PERIODO CATALOGO, MENCION
+ * MENCION junta, en este orden, las columnas MENCION / MENCIÓN, MENCION 1 y
+ * MENCION 2 (separadas por coma); resolveMencion_ toma la primera que
+ * corresponda a una mención de la carrera del alumno.
+ * out.mencionCols = encabezados de mención encontrados (vacío = ninguno).
+ */
 function normalizeAlumnos_(t) {
   const g = colGetter_(t);
+  const MENC_COLS = [['MENCION', 'MENCIÓN'], ['MENCION 1', 'MENCIÓN 1', 'MENCION1'], ['MENCION 2', 'MENCIÓN 2', 'MENCION2']];
+  const found = MENC_COLS.filter(names => g.has(...names));
   const out = [['RUT', 'CARRERA', 'PERIODO CATALOGO', 'MENCION']];
   for (const r of t.rows) {
     if (isRowEmpty_(r)) continue;
-    out.push([g.get(r, 'RUT'), g.get(r, 'CARRERA'), g.get(r, 'PERIODO CATALOGO'), g.get(r, 'MENCION', 'MENCIÓN')]);
+    const men = found
+      .map(names => asText_(g.get(r, ...names)).trim())
+      .filter(Boolean)
+      .join(', ');
+    out.push([g.get(r, 'RUT'), g.get(r, 'CARRERA'), g.get(r, 'PERIODO CATALOGO'), men]);
   }
+  out.mencionCols = found.map(names => names[0]);
   return out;
 }
 
@@ -3288,7 +3354,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v17)');
+  add('AUDITORÍA TOMA DE RAMOS (v18.1)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -3311,7 +3377,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
     add('Información de verano', 'No aplica (el período no termina en 10)');
   }
   add('Mención de los alumnos', ctx.hasAlumnos
-    ? `${ctx.mencionByRut.size} alumnos con mención reconocida (UG101 + MENCIONES)`
+    ? `${ctx.mencionByRut.size} alumnos con mención reconocida (UG101 + MENCIONES; columnas: ${(ctx.mencionCols || []).join(', ') || 'ninguna'})`
     : 'Sin UG101: no se valida mención');
   add('Hojas de homologación', ctx.homolog.sheets.length
     ? `${ctx.homolog.sheets.join(', ')} (${ctx.homolog.index.size} códigos; ${ctx.noEqCount} pares no equivalentes excluidos)`
@@ -3427,8 +3493,14 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const values = rows.map(r => r.concat(Array(width - r.length).fill('')));
 
   const sh = getOrCreateSheet_(ss, SH.OUT_RESUMEN);
-  sh.clearContents();
-  sh.getRange(1, 1, values.length, width).setValues(values);
+  sh.clear();
+  // Formato explícito por celda ANTES de escribir: Sheets detecta fechas en textos como
+  // "2026-12-17" y arrastra ese formato a los números siguientes (ej. "Casos abiertos").
+  const formats = values.map(r => r.map(v =>
+    typeof v === 'number' ? (Number.isInteger(v) ? '0' : '0.0##') : (v instanceof Date ? 'yyyy-mm-dd' : '@')));
+  const range = sh.getRange(1, 1, values.length, width);
+  range.setNumberFormats(formats);
+  range.setValues(values);
   sh.autoResizeColumns(1, width);
 }
 
