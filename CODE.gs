@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v19 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v19.1 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -26,6 +26,11 @@
  *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
  *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
  *   homologación por carrera).
+ *
+ * Novedades v19.1:
+ *   - Solicitudes especiales: una asignatura es válida si está en el UG307 del
+ *     período O en el catálogo de algún plan de estudios (antes solo UG307, y
+ *     un curso de un PE sin inscritos quedaba EXCLUIDA).
  *
  * Novedades v19:
  *   - REPORTE DE CIERRE: archivo nuevo en Drive (Google Sheets + copia .xlsx) con
@@ -3402,7 +3407,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v19)');
+  add('AUDITORÍA TOMA DE RAMOS (v19.1)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -4487,7 +4492,8 @@ function estadoResumenRows_(est, ctx) {
    ocupación de CUPOS CRITICOS POR NRC.
 
    Cada solicitud termina en un único RESULTADO:
-     EXCLUIDA ................ asignatura no presente en el UG307 del período
+     EXCLUIDA ................ asignatura que no está en el UG307 del período ni
+                               en el catálogo de ningún plan de estudios
      RESUELTA ................ ya inscrito en el NRC solicitado (o en otro NRC
                                de la asignatura, si SOL_RESUELTA_POR_ASIGNATURA)
      GESTIONADA .............. el estado de la solicitud ya no es "Pendiente"
@@ -4560,12 +4566,16 @@ function analyzeSolicitudes_(ss, ctx, auditResult) {
   const cfg = readSolicitudesConfig_(ctx.general);
   const alerts = found.alerts.slice();
 
-  // Universo de asignaturas: códigos presentes en el UG307 del período revisado.
-  const codigosUG307 = new Set(ctx.ramos.rows.map(r => r.code));
+  // Universo de asignaturas válidas: códigos presentes en el UG307 del período
+  // revisado o en el catálogo de algún plan de estudios (CONFIG_PLANES). Un curso
+  // de un PE puede no tener inscritos todavía (ej. electivo de mención que se
+  // dicta una vez al año) y sigue siendo una asignatura válida.
+  const codigosValidos = new Set(ctx.ramos.rows.map(r => r.code));
+  for (const cat of ctx.planCatalogs) for (const code of cat.codeToReq.keys()) codigosValidos.add(code);
   const catalogByRut = new Map();
   for (const r of ctx.ramos.rows) if (r.catalog && !catalogByRut.has(r.rut)) catalogByRut.set(r.rut, r.catalog);
 
-  const horario = buildHorarioIndex_(ctx.nrcData, ctx, codigosUG307, cfg);
+  const horario = buildHorarioIndex_(ctx.nrcData, ctx, codigosValidos, cfg);
   const sols = readSolicitudes_(found.sheet, found.headerRow);
   const audit = auditarSolicitudes_(ctx, sols, catalogByRut);
 
@@ -4590,7 +4600,7 @@ function analyzeSolicitudes_(ss, ctx, auditResult) {
     s.plan = plan ? plan.id : '(sin plan)';
     s.auditoria = audit.get(s.key) || { estado: '', detalle: '', nrcCorrecto: '', codEsperado: '' };
     s.casosAlumno = (casosPorRut.get(s.rut) || []).join('\n');
-    validarSolicitud_(s, ctx, horario, codigosUG307, cfg);
+    validarSolicitud_(s, ctx, horario, codigosValidos, cfg);
     if (s.valida && !horario.nrc.has(s.nrc)) {
       alerts.push(['SOLICITUD NRC SIN UG201', s.nrc, `RUT ${s.rutRaw}: el NRC solicitado no está en el UG201 del período ${ctx.period}.`]);
     }
@@ -4754,7 +4764,7 @@ function esSolicitudTope_(s) {
   return sinCat && /\btope/i.test(s.motivo);
 }
 
-function validarSolicitud_(s, ctx, horario, codigosUG307, cfg) {
+function validarSolicitud_(s, ctx, horario, codigosValidos, cfg) {
   const inscritos = ctx.ramos.nrcsByRut.get(s.rut) || new Set();
   const info = horario.nrc.get(s.nrc);
   s.codigo = info ? info.codigo : s.code;
@@ -4776,9 +4786,9 @@ function validarSolicitud_(s, ctx, horario, codigosUG307, cfg) {
   s.nrcEfectivo = nrcCorr || s.nrc;
 
   // 1) Alcance: asignatura presente en UG307
-  if (!codigosUG307.has(s.codigo)) {
+  if (!codigosValidos.has(s.codigo)) {
     fijar(SOL_RES_.EXCLUIDA);
-    s.observaciones.push(`Asignatura ${s.codigo} no está en UG307 ${ctx.period}`);
+    s.observaciones.push(`Asignatura ${s.codigo} no está en UG307 ${ctx.period} ni en el catálogo de ningún plan de estudios`);
     return;
   }
   // 2) Ya inscrito
@@ -4844,7 +4854,7 @@ function validarSolicitud_(s, ctx, horario, codigosUG307, cfg) {
       const t = calcularTopeSol_(horario, s.nrcEfectivo, nrc2);
       s.declarado = { nrc: nrc2, info: inf2, t, origen, inscrito: inscritos.has(nrc2) };
       if (inf2 && !inf2.valido) {
-        s.observaciones.push(`Asignatura en conflicto ${inf2.codigo} no está en UG307`);
+        s.observaciones.push(`Asignatura en conflicto ${inf2.codigo} no está en UG307 ni en ningún plan de estudios`);
       }
       const sinTope = x => !x.regulares.length && !x.evaluaciones.length;
       if (inscritos.has(nrc2)) {
@@ -4972,7 +4982,7 @@ function auditarSolicitudes_(ctx, sols, catalogByRut) {
    ..." más INICIO y FIN). Inscritos por NRC = alumnos del UG307. */
 const SOL_DIA_ABBR_ = { LU: 'LUN', MA: 'MAR', MI: 'MIE', JU: 'JUE', VI: 'VIE', SA: 'SAB', DO: 'DOM' };
 
-function buildHorarioIndex_(table, ctx, codigosUG307, cfg) {
+function buildHorarioIndex_(table, ctx, codigosValidos, cfg) {
   const nrc = new Map();
   if (!table || table.length < 2) return { nrc, lcMiembros: new Map(), asigDeCodigo: c => ({ clave: c, codigos: [c], titulo: '', nrcs: [] }) };
 
@@ -5007,7 +5017,7 @@ function buildHorarioIndex_(table, ctx, codigosUG307, cfg) {
         lc: asText_(get(r, 'LISTA CRUZADA')).trim(),
         cupos: isNaN(cup) ? 0 : cup,
         inscritos: ins307.get(n) || 0,
-        valido: codigosUG307.has(codigo),
+        valido: codigosValidos.has(codigo),
         sesiones: []
       };
       nrc.set(n, info);
