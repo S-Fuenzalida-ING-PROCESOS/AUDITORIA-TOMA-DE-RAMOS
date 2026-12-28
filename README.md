@@ -148,7 +148,10 @@ PE, CUPOS, SOLICITUDES, BAJA INSCRIPCIÓN y OTROS.
   - `Resuelto` / `Ya no aparece en la auditoría: verificar y cerrar`: la fila se conserva.
 - **Verificación en UG307** (al actualizar): las filas marcadas como hechas se contrastan con el
   UG307 cargado (debe ser posterior a los cambios en Banner):
-  - Desinscribir: `OK` o `SIGUE INSCRITO`.
+  - Desinscribir: guarda (columna oculta) la inscripción del alumno al corte. `OK`;
+    `SIGUE INSCRITO … probable desinscripción errónea` si el NRC sigue y falta otro NRC del corte
+    (indica cuál, para reinscribirlo); `SIGUE INSCRITO … no se eliminó` si no falta nada; `REVISAR` si
+    se eliminó el NRC pero también falta otro del corte.
   - Cambiar NRC: `OK`, `SIN EL CURSO`, `EN AMBOS NRC`, `SIGUE EN EL NRC ANTIGUO`,
     `EN OTRA SECCIÓN DEL CÓDIGO DE OTRO PLAN` o `EN OTRA SECCIÓN del código de su plan` (aviso).
   - Flexibilidad / mención (según la decisión) y solicitudes aprobadas: `OK`, `SIGUE INSCRITO`,

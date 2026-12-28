@@ -50,6 +50,9 @@
  *     solicitudes aprobadas) se contrastan con el UG307 cargado. Columna
  *     "Verificación en UG307": OK, SIN EL CURSO, EN AMBOS NRC, SIGUE EN EL NRC
  *     ANTIGUO, EN OTRA SECCIÓN, etc. Un error devuelve el Estado a Pendiente.
+ *     DESINSCRIBIR guarda (columna oculta) la inscripción del alumno al corte:
+ *     si el NRC marcado como eliminado sigue inscrito, alerta de probable
+ *     desinscripción errónea e indica qué NRC del corte desapareció.
  *   - Mensaje al estudiante también para REQUISITO_EN_VERANO y
  *     CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO (se eliminan igual): indica
  *     que, aunque cursa el requisito en verano, aún no lo ha aprobado.
@@ -6873,7 +6876,8 @@ function rcDatos_(ss, general) {
 /* ---------- actualización: conservar lo completado y marcar cambios ---------- */
 const RC_ACT_ = 'Cambios desde el corte';
 const RC_VER_ = 'Verificación en UG307';
-const RC_COLS_NUEVAS_ = new Set([RC_ACT_, RC_VER_]);   // pueden faltar en reportes antiguos
+const RC_FOTO_ = 'Inscripción al corte (no editar)';   // NRC del alumno cuando el caso entró al reporte
+const RC_COLS_NUEVAS_ = new Set([RC_ACT_, RC_VER_, RC_FOTO_]);   // pueden faltar en reportes antiguos
 
 /** Valores de todas las hojas del reporte existente (antes de limpiarlas). */
 function rcLeerPrevio_(out) {
@@ -7025,9 +7029,19 @@ function rcVerificar_(tipo, cols, rows, ins, fecha, tot) {
 
     if (tipo === 'DES') {
       if (g('Estado eliminación') !== 'Hecho') { r[iV] = rcVerPrevio_(r[iV]); continue; }
-      const n = g('NRC a eliminar');
-      if (tiene(n)) { res = `SIGUE INSCRITO en el NRC ${n}: no se eliminó`; error = true; }
-      else res = 'OK: ya no está en el NRC';
+      const n = cleanNrc_(g('NRC a eliminar'));
+      // NRC que tenía al corte (además del que se debía eliminar) y que ya no tiene
+      const foto = ci(RC_FOTO_) >= 0 ? rcLeerFoto_(r[ci(RC_FOTO_)]) : new Map();
+      const perdidos = Array.from(foto.entries()).filter(([x]) => x !== n && !insc.has(x));
+      const perdTxt = perdidos.length ? `${fmt(perdidos)}, que tenía al corte` : '';
+      if (tiene(n)) {
+        res = `SIGUE INSCRITO en el NRC ${n}: ` + (perdTxt
+          ? `probable desinscripción errónea: ya no está en ${perdTxt}. Revisar si se eliminó ese NRC por error, reinscribirlo y eliminar el ${n}`
+          : (foto.size ? 'no se eliminó (no falta ningún otro NRC del corte)' : 'no se eliminó o se eliminó otro NRC (sin inscripción al corte para comparar)'));
+        error = true;
+      } else if (perdTxt) {
+        res = `REVISAR: el NRC ${n} ya no está, pero tampoco ${perdTxt}. Confirmar si el alumno lo dejó o se eliminó por error`;
+      } else res = 'OK: ya no está en el NRC';
     } else if (tipo === 'MOV') {
       if (g('Estado') !== 'Hecho') { r[iV] = rcVerPrevio_(r[iV]); continue; }
       const viejo = g('NRC actual (eliminar)'), nuevo = g('NRC correcto (inscribir)');
@@ -7064,6 +7078,7 @@ function rcVerificar_(tipo, cols, rows, ins, fecha, tot) {
     }
 
     r[iV] = res;
+    if (/^REVISAR/.test(res)) tot.revisar = (tot.revisar || 0) + 1;
     if (!error) continue;
     tot.errores++;
     const estCol = { DES: 'Estado eliminación', MOV: 'Estado', FLX: 'Estado', MEN: 'Estado' }[tipo];
@@ -7081,6 +7096,20 @@ function rcVerPrevio_(v) {
   return !t || /^OK/.test(t) ? '' : t;
 }
 
+/** Texto con los NRC inscritos del alumno ("5001 ICI3104, 7001 ICC3104"). */
+function rcFoto_(ins, rut) {
+  const m = ins ? ins.byRut.get(cleanRut_(rut)) : null;
+  return m ? Array.from(m.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([n, c]) => `${n} ${c}`).join(', ') : '';
+}
+function rcLeerFoto_(txt) {
+  const out = new Map();
+  for (const part of asText_(txt).split(',')) {
+    const m = part.trim().match(/^(\S+)\s*(\S*)/);
+    if (m && m[1]) out.set(cleanNrc_(m[1]), cleanCode_(m[2]));
+  }
+  return out;
+}
+
 /** Colores de la columna de verificación. */
 function rcVerColores_(sh, blk, n) {
   if (!n) return;
@@ -7089,7 +7118,8 @@ function rcVerColores_(sh, blk, n) {
   const f = (txt, c) => SpreadsheetApp.newConditionalFormatRule().whenTextStartsWith(txt).setBackground(c).setRanges([rg]).build();
   rules.push(f('OK', RC_COLOR_.hecho), f('EN OTRA SECCIÓN del código de su plan', RC_COLOR_.curso), f('EN OTRA SECCIÓN (', RC_COLOR_.curso),
     f('SIN EL CURSO', RC_COLOR_.alarm), f('EN AMBOS', RC_COLOR_.red), f('SIGUE', RC_COLOR_.red), f('NO ESTÁ', RC_COLOR_.alarm),
-    f('NO INSCRITO', RC_COLOR_.red), f('EN OTRA SECCIÓN DEL CÓDIGO DE OTRO PLAN', RC_COLOR_.red));
+    f('NO INSCRITO', RC_COLOR_.red), f('EN OTRA SECCIÓN DEL CÓDIGO DE OTRO PLAN', RC_COLOR_.red),
+    f('SIGUE INSCRITO en el NRC', RC_COLOR_.alarm), f('REVISAR', RC_COLOR_.curso));
   sh.setConditionalFormatRules(rules);
 }
 
@@ -7175,10 +7205,11 @@ function generarReporteCierre_(ss, general, opts) {
   const out = actualizar ? opts.existente : SpreadsheetApp.create(nombre);
   const prev = actualizar ? rcLeerPrevio_(out) : null;
   const fechaAct = Utilities.formatDate(ahora, tz, 'dd-MM');
-  const tot = { nuevos: 0, reabiertos: 0, yaNo: 0, errores: 0 };
-  const insAct = actualizar ? rcInscritos_(ss, per) : null;
-  if (actualizar && !insAct) D.avisos.push('Sin UG307: no se verificó la ejecución de los casos marcados como hechos.');
-  const verif = (tipo, cols, rows) => rcVerificar_(tipo, cols, rows, insAct, fechaAct, tot);
+  const tot = { nuevos: 0, reabiertos: 0, yaNo: 0, errores: 0, revisar: 0 };
+  const insAct = rcInscritos_(ss, per);
+  if (!insAct) D.avisos.push(actualizar ? 'Sin UG307: no se verificó la ejecución de los casos marcados como hechos.'
+    : 'Sin UG307: no se guardó la inscripción al corte (la verificación de desinscripciones no podrá detectar NRC eliminados por error).');
+  const verif = (tipo, cols, rows) => actualizar ? rcVerificar_(tipo, cols, rows, insAct, fechaAct, tot) : rows;
   const fus = (hoja, cols, filas, o) => rcFusionar_(cols, filas, prev ? rcBloquePrevio_(prev[hoja], cols) : null, o, fechaAct, tot);
   // Las fórmulas se escriben en inglés (IF, COUNTIF, SUBSTITUTE, separador ","). Google
   // Sheets las interpreta según la configuración regional de la planilla, así que se
@@ -7210,14 +7241,16 @@ function generarReporteCierre_(ss, general, opts) {
     'El mensaje toma la fecha límite escrita en la hoja 1 (celda C6). Columnas amarillas = las completa el equipo.', 14);
   const desCols = ['N°', 'RUT', 'Nombre', 'Correo UANDES', 'Carrera', 'Plan', 'NRC a eliminar', 'Código', 'Asignatura', 'Motivo',
     'Detalle (qué le falta)', 'Requisitos faltantes', 'Cursando en verano', 'Detectado hace',
-    'Mensaje al estudiante (listo para copiar)', 'Mensaje original (no editar)', 'Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones', RC_ACT_, RC_VER_];
+    'Mensaje al estudiante (listo para copiar)', 'Mensaje original (no editar)', 'Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones', RC_ACT_, RC_VER_, RC_FOTO_];
+  // Inscripción actual del alumno; para casos ya en el reporte se conserva la del corte (fus)
+  D.des = D.des.map(r => { const x = r.slice(); while (x.length < desCols.length) x.push(''); x[desCols.indexOf(RC_FOTO_)] = rcFoto_(insAct, x[1]); return x; });
   D.des = fus(RC_.DES, desCols, D.des, { key: ['RUT', 'NRC a eliminar', 'Código'], num: 'N°',
-    inputs: ['Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones'],
+    inputs: ['Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones', RC_FOTO_],
     estado: 'Estado eliminación', cerrados: ['Hecho', 'No aplica'], obs: 'Observaciones',
     reabrir: { 'Estado eliminación': 'Pendiente', 'Mensaje enviado': 'No', 'Fecha': '' } });
   D.des = verif('DES', desCols, D.des);
   const bD = rcBlock_(sh, HR, desCols, D.des, {
-    widths: [5, 11, 26, 26, 8, 11, 9, 9, 30, 26, 50, 18, 26, 10, 60, 10, 14, 13, 11, 11, 28, 30, 40],
+    widths: [5, 11, 26, 26, 8, 11, 9, 9, 30, 26, 50, 18, 26, 10, 60, 10, 14, 13, 11, 11, 28, 30, 45, 30],
     inputs: ['Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones'],
     wrap: ['Asignatura', 'Motivo', 'Detalle (qué le falta)', 'Cursando en verano', 'Mensaje al estudiante (listo para copiar)', 'Nombre', RC_ACT_, RC_VER_],
     valid: { 'Estado eliminación': ESTS, 'Mensaje enviado': ['Sí', 'No', 'No aplica'] }, status: ['Estado eliminación'],
@@ -7232,6 +7265,7 @@ function generarReporteCierre_(ss, general, opts) {
         `SUBSTITUTE(${co}${r},"${esc(fechaVieja)}",IF(${FECHA}="","[COMPLETAR FECHA EN HOJA 1, CELDA C6]",${FECHA})))`];
     })).setWrap(true);
     sh.hideColumns(bD.col('Mensaje original (no editar)'));
+    sh.hideColumns(bD.col(RC_FOTO_));
   }
 
   rcVerColores_(S.DES, bD, D.des.length);
@@ -7373,7 +7407,7 @@ function generarReporteCierre_(ss, general, opts) {
   sh = S.PLAN;
   rcTitleBlock_(sh, `Plan de acción · Toma de ramos ${per}`, null, 9);
   const resumenAct = `${tot.nuevos} nuevo(s), ${tot.reabiertos} reabierto(s) o que siguen apareciendo, ${tot.yaNo} que ya no aparecen` +
-    (insAct ? `; ${tot.errores} error(es) de ejecución al verificar los casos hechos contra el UG307${insAct.ts ? ` (${insAct.ts})` : ''}` : '');
+    (insAct && actualizar ? `; ${tot.errores} error(es) de ejecución y ${tot.revisar} desinscripción(es) a revisar al verificar los casos hechos contra el UG307${insAct.ts ? ` (${insAct.ts})` : ''}` : '');
   const corteTxt = actualizar
     ? `Actualizado el ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')} con la última ejecución de la auditoría: ${resumenAct} (columna "${RC_ACT_}" de cada hoja). Se conserva lo completado por el equipo.`
     : `Corte: auditoría ejecutada el ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')}.`;
@@ -7459,8 +7493,8 @@ function generarReporteCierre_(ss, general, opts) {
     ['NRC críticos hoy (≥ umbral de ocupación)', K.criticos, `${K.criticosResueltos} se resuelven solos con las correcciones`],
     [`Cursos con menos de ${general.umbralBajas} inscritos`, D.baj.length, `${K.bajDec} requieren decisión; ${K.bajNA} son de primer año o sin cupos asignados`]
   ];
-  if (insAct) kpi.push(['Errores de ejecución (verificación en UG307)', tot.errores,
-    `Casos marcados como hechos que no calzan con el UG307 actual: ver la columna "${RC_VER_}" en las hojas 2 a 5 y 7`]);
+  if (insAct && actualizar) kpi.push(['Errores de ejecución (verificación en UG307)', tot.errores,
+    `Casos marcados como hechos que no calzan con el UG307 actual (${tot.revisar} desinscripción(es) más a revisar por NRC que faltan respecto del corte): ver la columna "${RC_VER_}" en las hojas 2 a 5 y 7`]);
   rcBlock_(sh, kr + 1, ['Indicador', 'Valor', 'Comentario'].concat(['', '', '', '', '', '']).slice(0, 3), [], {});
   const kRange = sh.getRange(kr + 2, 1, kpi.length, 3);
   kRange.setValues(kpi.map(k => [k[0], typeof k[1] === 'string' && k[1].charAt(0) === '=' ? '' : k[1], k[2]]))
