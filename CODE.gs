@@ -38,6 +38,11 @@
  *     NRC inexistente, NRC que no coincide con el nombre del curso, campos
  *     invertidos, duplicados (también contra SOLICITUDES ESPECIALES) y
  *     categoría "Otro"/"Error de Proyección" con motivo explícito.
+ *   - CAF sin NRC utilizable con la asignatura reconocible (código o nombre):
+ *     se asigna un NRC de referencia según el PE del alumno y compatible con
+ *     su horario (sin tope; si no, solo topes permitidos; con cupos primero),
+ *     para contar la demanda. Se valida con todas las reglas y queda como
+ *     máximo VÁLIDA CON OBSERVACIONES (confirmar la sección con el alumno).
  *   - SOLICITUDES_VALIDACION: columnas ORIGEN, FILA ORIGEN, NRC INFORMADO (CAF)
  *     y NOTAS CAF. RESUMEN: sección CAF. Reporte de cierre: la categoría indica
  *     "· vía CAF" para responder por ese canal.
@@ -4794,6 +4799,7 @@ function analyzeSolicitudes_(ss, ctx, auditResult) {
     caf = readCafSolicitudes_(cafSheet, cafHeader, horario, ctx, sols);
     sols.push(...caf.sols);
     alerts.push(...caf.alerts);
+    alerts.push(...asignarNrcReferenciaCaf_(sols, ctx, horario, cfg, catalogByRut, caf.stats));
     fuentes.push(SH.R_CAF);
   }
   const audit = auditarSolicitudes_(ctx, sols.filter(s => !s.excluirMotivo), catalogByRut);
@@ -5201,7 +5207,7 @@ function readCafSolicitudes_(sheet, headerRow, horario, ctx, solsSE) {
   const nrcsDeAsig = cod => horario.asigDeCodigo(cod).nrcs.map(n => horario.nrc.get(n)).filter(Boolean);
 
   const stats = { registros: 0, otroPeriodo: 0, solicitudes: 0, sinNrc: 0, duplicadas: 0, alternativas: 0,
-    nombreNoCoincide: 0, nrcDeducido: 0, invertidos: 0, reclasificadas: 0 };
+    nombreNoCoincide: 0, nrcDeducido: 0, nrcReferencia: 0, invertidos: 0, reclasificadas: 0 };
   const candidatos = [];
 
   data.slice(headerRow + 1).forEach((r, i) => {
@@ -5241,14 +5247,16 @@ function readCafSolicitudes_(sheet, headerRow, horario, ctx, solsSE) {
     const tokens = nrcRaw.match(/[A-Za-z]{3}\s?\d{4}|\d+/g) || [];
     const aceptados = [];   // { nrc, info, avisos: [] }
     const problemas = [];
+    const identificados = new Set();   // códigos de la asignatura que el alumno quiso pedir
     const porCodigo = (cod, origenTxt) => {
+      identificados.add(cod);
       const infos = nrcsDeAsig(cod);
       if (infos.length === 1) {
         aceptados.push({ nrc: infos[0].nrc, info: infos[0], avisos: [`${origenTxt}; se usó el único NRC del período (${infos[0].nrc})`], deducido: true });
       } else if (!infos.length) {
         problemas.push(`${origenTxt}, que no tiene NRC en el período ${ctx.period}`);
       } else {
-        problemas.push(`${origenTxt}, que tiene varios NRC: ${fmtNrcs(infos)}. Indicar el NRC en la hoja CAF`);
+        problemas.push(`${origenTxt}, que tiene varios NRC: ${fmtNrcs(infos)}`);
       }
     };
     for (const t of tokens) {
@@ -5276,6 +5284,7 @@ function readCafSolicitudes_(sheet, headerRow, horario, ctx, solsSE) {
         }
       }
       if (comoCodigo.length) {
+        comoCodigo.forEach(c => identificados.add(c));
         porCodigo(comoCodigo[0], `"${t}" corresponde al código ${comoCodigo.join('/')} y no a un NRC`);
         continue;
       }
@@ -5288,11 +5297,19 @@ function readCafSolicitudes_(sheet, headerRow, horario, ctx, solsSE) {
     }
 
     if (!aceptados.length) {
-      stats.sinNrc++;
-      candidatos.push(Object.assign({}, base, {
-        nrc: nrcRaw || '(sin NRC)', code: '', notas, avisos,
-        excluirMotivo: `CAF sin NRC utilizable: ${problemas.join(' | ')}`
-      }));
+      // Sin NRC utilizable: si se reconoce la asignatura (por el código o por el
+      // nombre escrito) se le asignará un NRC de referencia al validar
+      // (asignarNrcReferenciaCaf_), según su PE y su horario.
+      for (const info of nrcsPorNombre(nombreCurso)) identificados.add(info.codigo);
+      const cand = Object.assign({}, base, {
+        nrc: nrcRaw || '(sin NRC)', code: '', notas, avisos, problemas,
+        referencia: { codigos: Array.from(identificados) }
+      });
+      if (!identificados.size && !cafNorm_(nombreCurso)) {
+        stats.sinNrc++;
+        cand.excluirMotivo = `CAF sin NRC utilizable: ${problemas.join(' | ')}`;
+      }
+      candidatos.push(cand);
       return;
     }
     if (problemas.length) notas.push(...problemas);
@@ -5323,7 +5340,7 @@ function readCafSolicitudes_(sheet, headerRow, horario, ctx, solsSE) {
   for (const s of solsSE) if (!seKey.has(`${s.rut}|${s.nrc}`)) seKey.set(`${s.rut}|${s.nrc}`, s);
   const grupos = new Map();
   for (const c of candidatos) {
-    if (c.excluirMotivo) continue;
+    if (c.excluirMotivo || c.referencia) continue;
     const k = `${c.rut}|${c.nrc}`;
     const se = seKey.get(k);
     if (se) {
@@ -5373,7 +5390,7 @@ function readCafSolicitudes_(sheet, headerRow, horario, ctx, solsSE) {
     pedidosPorRut.get(c.rut).add(c.nrc);
   }
   for (const c of candidatos) {
-    if (c.excluirMotivo || normalizeHeaderToken_(c.categoria).indexOf('TOPE') === -1) continue;
+    if (c.excluirMotivo || c.referencia || normalizeHeaderToken_(c.categoria).indexOf('TOPE') === -1) continue;
     const pedidos = pedidosPorRut.get(c.rut);
     const enDetalle = (c.motivo.match(/(?:^|\D)(\d{4,5})(?!\d)/g) || []).map(x => x.replace(/\D/g, ''));
     const conflicto = enDetalle.find(n => !pedidos.has(n) && horario.nrc.has(n) && !(+n >= 2020 && +n <= 2035));
@@ -5382,16 +5399,125 @@ function readCafSolicitudes_(sheet, headerRow, horario, ctx, solsSE) {
   }
 
   const sols = candidatos.map((c, i) => Object.assign(c, { key: `CAF|${c.rut}|${c.nrc}|${i}` }));
-  stats.solicitudes = sols.filter(s => !s.excluirMotivo).length;
 
   const alerts = [];
-  if (stats.sinNrc) alerts.push(['CAF SIN NRC UTILIZABLE', stats.sinNrc,
-    `${stats.sinNrc} registro(s) del CAF sin NRC válido (quedan EXCLUIDA con el detalle en ${SH.OUT_SOL_VALID}). Corregir el NRC en la hoja ${SH.R_CAF} y volver a ejecutar.`]);
   if (stats.nombreNoCoincide) alerts.push(['CAF NRC Y NOMBRE NO COINCIDEN', stats.nombreNoCoincide,
     `${stats.nombreNoCoincide} solicitud(es) CAF cuyo NRC no corresponde al curso que escribió el alumno: se validó el NRC informado (VÁLIDA CON OBSERVACIONES como máximo). Ver OBSERVACIONES en ${SH.OUT_SOL_VALID}.`]);
   if (stats.otroPeriodo) alerts.push(['CAF DE OTRO PERIODO', stats.otroPeriodo,
     `${stats.otroPeriodo} registro(s) de la hoja ${SH.R_CAF} con una categoría de otro período: se omitieron.`]);
   return { sols, stats, alerts };
+}
+
+
+/**
+ * CAF sin NRC utilizable pero con la asignatura reconocida: asigna un NRC de
+ * referencia (placeholder) para no perder la demanda. Se elige:
+ *   1. Códigos del PE del alumno (su catálogo según CONFIG_PLANES) que
+ *      corresponden a la asignatura (mismo código o título equivalente); si su
+ *      PE no la tiene, los códigos reconocidos (la auditoría dirá si no
+ *      pertenece a su plan o si el código es de otro PE).
+ *   2. Entre sus NRC: primero uno en que ya esté inscrito (queda RESUELTA);
+ *      luego sin ningún tope con su carga; luego solo con topes permitidos;
+ *      dentro de cada grupo, con cupos libres y más cupos primero.
+ * La solicitud se valida después con todas las reglas, igual que las demás,
+ * y queda como máximo VÁLIDA CON OBSERVACIONES (hay que confirmar la sección).
+ */
+function asignarNrcReferenciaCaf_(sols, ctx, horario, cfg, catalogByRut, stats) {
+  const alerts = [];
+  const clave = cod => horario.asigDeCodigo(cod).clave;
+  const titulosDe = cod => {
+    const out = new Set();
+    for (const n of horario.asigDeCodigo(cod).nrcs) { const i = horario.nrc.get(n); if (i && i.titulo) out.add(i.titulo); }
+    for (const cat of (ctx.planCatalogs || [])) if (cat.codeToTitle.has(cod)) out.add(cat.codeToTitle.get(cod));
+    return Array.from(out);
+  };
+  const excluir = (s, txt) => { s.excluirMotivo = txt; stats.sinNrc++; };
+
+  for (const s of sols) {
+    if (!s.referencia || s.excluirMotivo) continue;
+    const problemas = (s.problemas || []).join(' | ');
+
+    // 1) Códigos de la asignatura según su PE
+    const ident = new Set(s.referencia.codigos);
+    const titulos = [];
+    for (const c of ident) titulos.push(...titulosDe(c));
+    if (s.nombreCurso) titulos.push(s.nombreCurso);
+    const carrera = ctx.carreraByRut.get(s.rut) || s.carreraSol;
+    const plan = resolvePlan_(ctx.plans, carrera, catalogByRut.get(s.rut));
+    const cat = plan && ctx.catalogs ? ctx.catalogs.get(plan.hoja) : null;
+    const codPlan = new Set();
+    if (cat) {
+      for (const [cod, tit] of cat.codeToTitle.entries()) {
+        if (ident.has(cod) || titulos.some(t => cafSim_(t, tit) >= 0.8 && cafSim_(tit, t) >= 0.8)) codPlan.add(cod);
+      }
+    }
+    const nrcsDe = cods => Array.from(horario.nrc.values()).filter(i => i.valido && cods.has(i.codigo));
+    let cands = nrcsDe(codPlan);
+    let fuente = cands.length ? `según su plan ${plan ? plan.id : ''}`.trim() : '';
+    if (!cands.length) { cands = nrcsDe(ident); fuente = 'asignatura reconocida; no se encontró en su plan'; }
+    if (!cands.length) {
+      excluir(s, `CAF sin NRC utilizable: ${problemas}` +
+        (ident.size ? ` | La asignatura (${Array.from(ident).join('/')}) no tiene NRC en el período ${ctx.period}` : ''));
+      continue;
+    }
+    // Ambigüedad: el nombre calza con asignaturas distintas
+    const porTitulo = new Map();
+    for (const i of cands) porTitulo.set(normalizeTitle_(horario.asigDeCodigo(i.codigo).titulo || i.titulo), i.codigo);
+    if (porTitulo.size > 1) {
+      excluir(s, `CAF sin NRC utilizable: ${problemas} | El nombre "${s.nombreCurso}" calza con varias asignaturas: ` +
+        Array.from(porTitulo.entries()).map(([t, c]) => `${c} ${t}`).join(', '));
+      continue;
+    }
+
+    // Ya pide esta asignatura en otra solicitud: es la misma demanda
+    const claveAsig = clave(cands[0].codigo);
+    const otra = sols.find(o => o !== s && o.rut === s.rut && !o.excluirMotivo && !o.referencia && o.code && clave(o.code) === claveAsig) ||
+      sols.find(o => o !== s && o.rut === s.rut && !o.excluirMotivo && o.nrcReferencia && clave(o.code) === claveAsig);
+    if (otra) {
+      s.excluirMotivo = `Duplicada: el alumno ya pide esta asignatura en NRC ${otra.nrc} (${otra.origen === SH.R_CAF ? 'CAF' : SH.R_SOLICITUDES} fila ${otra.fila})`;
+      stats.duplicadas++;
+      continue;
+    }
+
+    // 2) Sección compatible con su horario
+    const inscritos = ctx.ramos.nrcsByRut.get(s.rut) || new Set();
+    const mismaAsig = new Set(horario.asigDeCodigo(cands[0].codigo).nrcs.concat(cands.map(i => i.nrc)));
+    const carga = Array.from(inscritos).filter(n => !mismaAsig.has(n));
+    const evalua = i => {
+      if (inscritos.has(i.nrc)) return { nivel: -1, txt: 'porque ya está inscrito en esa sección' };
+      if (!i.sesiones || !i.sesiones.length) return { nivel: 1.5, txt: 'sin horario en UG201/HORARIO para verificar topes' };
+      let reg = false, ev = false, noPerm = false, evEv = false;
+      for (const n of carga) {
+        const t = calcularTopeSol_(horario, i.nrc, n);
+        if (t.regulares.length) reg = true;
+        if (t.evaluaciones.length) ev = true;
+        if (t.regulares.some(r => !cfg.topesPermitidos.has(parTope_(r.tipoA, r.tipoB)))) noPerm = true;
+        if (t.evaluaciones.some(r => cfg.tiposEvaluacion.has(r.tipoA) && cfg.tiposEvaluacion.has(r.tipoB))) evEv = true;
+      }
+      if (noPerm || evEv) return { nivel: 2, txt: 'ninguna sección es compatible con su horario (se usó la de menor conflicto)' };
+      if (reg || ev) return { nivel: 1, txt: 'solo con topes de tipo permitido con su horario' };
+      return { nivel: 0, txt: 'sin tope con su horario' };
+    };
+    const rank = cands.map(i => Object.assign({ info: i, libres: (i.cupos || 0) - (i.inscritos || 0) }, evalua(i)))
+      .sort((a, b) => a.nivel - b.nivel || ((b.libres > 0) - (a.libres > 0)) || b.libres - a.libres || a.info.nrc.localeCompare(b.info.nrc));
+    const best = rank[0];
+    s.nrc = best.info.nrc;
+    s.code = best.info.codigo;
+    s.nrcReferencia = true;
+    stats.nrcReferencia++;
+    const cuposTxt = best.nivel === -1 ? '' : (best.libres > 0 ? `, con ${best.libres} cupo(s) libre(s)` : ', sin cupos libres');
+    s.avisos.push(`NRC ${s.nrc} asignado como referencia (${fuente}): el alumno informó "${s.nrcInformado}" (${problemas}). ` +
+      `Se eligió ${best.info.codigo} secc. ${best.info.secc || '-'} ${best.txt}${cuposTxt}` +
+      (rank.length > 1 ? `; otras secciones: ${rank.slice(1).map(r => r.info.nrc).join(', ')}` : '') +
+      '. Confirmar la sección con el alumno antes de autorizar');
+  }
+
+  stats.solicitudes = sols.filter(s => s.origen === SH.R_CAF && !s.excluirMotivo).length;
+  if (stats.nrcReferencia) alerts.push(['CAF CON NRC DE REFERENCIA', stats.nrcReferencia,
+    `${stats.nrcReferencia} solicitud(es) CAF sin NRC utilizable recibieron un NRC de referencia según su PE y su horario (cuentan como demanda; confirmar la sección con el alumno). Ver OBSERVACIONES en ${SH.OUT_SOL_VALID}.`]);
+  if (stats.sinNrc) alerts.push(['CAF SIN NRC UTILIZABLE', stats.sinNrc,
+    `${stats.sinNrc} registro(s) del CAF sin NRC ni asignatura reconocible (quedan EXCLUIDA con el detalle en ${SH.OUT_SOL_VALID}). Corregir el NRC en la hoja ${SH.R_CAF} y volver a ejecutar.`]);
+  return alerts;
 }
 
 /* =========================
@@ -6128,7 +6254,8 @@ function solicitudesResumenRows_(sol) {
     rows.push(['  Registros leídos en la hoja CAF', c.registros]);
     if (c.otroPeriodo) rows.push(['  Omitidos por ser de otro período', c.otroPeriodo]);
     rows.push(['  Solicitudes validadas (tras separar y depurar)', c.solicitudes]);
-    rows.push(['  Sin NRC utilizable (EXCLUIDA: corregir NRC en la hoja CAF)', c.sinNrc]);
+    rows.push(['  Sin NRC utilizable con NRC de referencia asignado (según PE y horario)', c.nrcReferencia]);
+    rows.push(['  Sin NRC ni asignatura reconocible (EXCLUIDA: corregir NRC en la hoja CAF)', c.sinNrc]);
     rows.push(['  Duplicadas (EXCLUIDA)', c.duplicadas]);
     rows.push(['  NRC alternativos descartados', c.alternativas]);
     rows.push(['  NRC que no coincide con el nombre escrito (con aviso)', c.nombreNoCoincide]);

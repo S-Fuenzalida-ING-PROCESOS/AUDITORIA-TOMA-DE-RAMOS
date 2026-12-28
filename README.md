@@ -86,7 +86,13 @@ el NRC a mano, antes se depura contra el UG201 del período:
 - Varios NRC en una celda: un NRC por asignatura; el resto queda como alternativas.
 - Código de curso en vez de NRC (`IOC4101`, o `3104` = ICC3104): si la asignatura tiene un
   solo NRC se usa ese (con aviso); si tiene varios, EXCLUIDA con la lista de NRC.
-- NRC vacío o inexistente: EXCLUIDA, con los NRC que coinciden con el nombre escrito.
+- Sin NRC utilizable (vacío, inexistente o código con varios NRC) pero con la asignatura
+  reconocible por el código o el nombre: se asigna un **NRC de referencia** para no perder
+  la demanda. Se busca la asignatura en el PE del alumno y se elige la sección en que ya
+  esté inscrito; si no, la sin tope con su horario; si no, la con topes permitidos; con
+  cupos libres primero. Se valida con todas las reglas y queda como máximo VÁLIDA CON
+  OBSERVACIONES (confirmar la sección con el alumno).
+- Sin NRC ni asignatura reconocible, o nombre que calza con varias asignaturas: EXCLUIDA.
 - NRC cuyo título no coincide con el nombre escrito: se valida el NRC informado con aviso
   (como máximo VÁLIDA CON OBSERVACIONES).
 - Duplicadas (mismo RUT y NRC, también contra SOLICITUDES ESPECIALES): EXCLUIDA.
@@ -137,7 +143,7 @@ PE, CUPOS, SOLICITUDES, BAJA INSCRIPCIÓN y OTROS.
 
 El detalle de cada versión está en el encabezado de `CODE.gs`.
 
-- **v21.4**: hoja CAF (Comunicación Alumno Facultad) validada junto con SOLICITUDES
+- **v21.4**: NRC de referencia para CAF sin NRC utilizable (según PE y horario); hoja CAF (Comunicación Alumno Facultad) validada junto con SOLICITUDES
   ESPECIALES, con depuración del NRC contra el UG201; sección CAF en RESUMEN.
 - **v21.3**: REGLA del RA311 con número de orden delante del código ("2 ICA3240") se lee
   como el código; MATERIA+CURSO del RA311 como respaldo.
