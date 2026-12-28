@@ -6,7 +6,7 @@ asignaturas inscritas cumplen los requisitos del plan de estudios de cada alumno
 si se inscribieron en el código de su plan. También valida las solicitudes
 especiales, estima cupos tras las correcciones y genera el reporte de cierre.
 
-Versión actual: **v21.2**.
+Versión actual: **v21.4**.
 
 ## Uso
 
@@ -30,6 +30,7 @@ Versión actual: **v21.2**.
 | `UG101 VIGENTES` | UG101 Alumnos vigentes | Opcional (carrera, MENCION 1 y MENCION 2) |
 | `UG305 PROMEDIOS` | UG305 Alumnos con promedio | Opcional (PGAG) |
 | `SOLICITUDES ESPECIALES` | Export de solicitudes especiales | Opcional |
+| `CAF` | Listado de Solicitudes CAF (Comunicación Alumno Facultad), formato original de Banner | Opcional; se valida junto con SOLICITUDES ESPECIALES |
 | `HORARIO` | Horario de la Facultad (desde el MAESTRO) | Opcional; manda sobre el UG201 para topes |
 
 Si una hoja estándar no existe se aceptan los nombres antiguos (RAMOS INSCRITOS,
@@ -75,6 +76,25 @@ evaluación de excepciones* de la Facultad:
 - Visión global por alumno (todas sus solicitudes y topes); no se limita a un tope.
 - No se revisa plazo (también hay solicitudes por CAF) ni condición de último año.
 
+### Solicitudes CAF
+
+La hoja `CAF` recibe el listado tal cual sale de Banner (puede traer la fila de título).
+Cada registro se valida como una solicitud especial más; `SOLICITUDES_VALIDACION` indica
+el ORIGEN, la fila, el NRC informado y las notas de la depuración. Como el alumno escribe
+el NRC a mano, antes se depura contra el UG201 del período:
+
+- Varios NRC en una celda: un NRC por asignatura; el resto queda como alternativas.
+- Código de curso en vez de NRC (`IOC4101`, o `3104` = ICC3104): si la asignatura tiene un
+  solo NRC se usa ese (con aviso); si tiene varios, EXCLUIDA con la lista de NRC.
+- NRC vacío o inexistente: EXCLUIDA, con los NRC que coinciden con el nombre escrito.
+- NRC cuyo título no coincide con el nombre escrito: se valida el NRC informado con aviso
+  (como máximo VÁLIDA CON OBSERVACIONES).
+- Duplicadas (mismo RUT y NRC, también contra SOLICITUDES ESPECIALES): EXCLUIDA.
+- "Otro" / "Error de Proyección" se reclasifican solo si el detalle es explícito (tope,
+  exceso de créditos, sin cupos). Registros de otro período se omiten.
+
+Para corregir un caso se edita el NRC en la hoja `CAF` y se vuelve a ejecutar.
+
 ## Reglas de topes
 
 Son las mismas del proyecto REVISION-TOPES-HORARIO. Se aplican a solicitudes
@@ -117,6 +137,10 @@ PE, CUPOS, SOLICITUDES, BAJA INSCRIPCIÓN y OTROS.
 
 El detalle de cada versión está en el encabezado de `CODE.gs`.
 
+- **v21.4**: hoja CAF (Comunicación Alumno Facultad) validada junto con SOLICITUDES
+  ESPECIALES, con depuración del NRC contra el UG201; sección CAF en RESUMEN.
+- **v21.3**: REGLA del RA311 con número de orden delante del código ("2 ICA3240") se lee
+  como el código; MATERIA+CURSO del RA311 como respaldo.
 - **v21.2**: topes con las reglas de REVISION-TOPES-HORARIO (cursos homologables sin
   tope; evaluación sobre clase de otro curso solo si está fuera del horario de su curso).
 - **v21.1**: discrepancias HORARIO vs UG201 según las reglas de creación del HORARIO.

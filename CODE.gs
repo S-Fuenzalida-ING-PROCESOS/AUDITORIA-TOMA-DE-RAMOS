@@ -1,5 +1,5 @@
 /****************************************************
- * AUDITORÍA TOMA DE RAMOS - v21.2 (script único)
+ * AUDITORÍA TOMA DE RAMOS - v21.4 (script único)
  *
  * MENÚ "Auditoría":
  *   1. Crear hojas necesarias ..... crea las hojas de configuración y de
@@ -18,6 +18,8 @@
  *   UG101 VIGENTES ...... UG101 Alumnos Vigentes (opcional; CARRERA y MENCION)
  *   UG305 PROMEDIOS ..... UG305 Alumnos con Promedio y Catálogo (opcional; PGAG)
  *   SOLICITUDES ESPECIALES  export de Solicitudes Especiales (opcional)
+ *   CAF ................. Listado de Solicitudes CAF (Comunicación Alumno
+ *                         Facultad), formato original de Banner (opcional)
  *   Si una hoja estándar no existe se aceptan los nombres antiguos
  *   (RAMOS INSCRITOS, RAMOS INSCRITOS VERANO, CUMPLIMIENTO MALLA,
  *   CAPP ADICIONAL, NRC POR PERIODO, VIGENTES).
@@ -27,6 +29,18 @@
  *   EXCLUSIONES, EQUIVALENCIAS, MENCIONES, HOMOLOGACIONES NO EQUIVALENTES
  *   y las hojas cuyo nombre empieza con "HOMOLOGACION " (tablas de
  *   homologación por carrera).
+ *
+ * Novedades v21.4:
+ *   - Hoja CAF: el Listado de Solicitudes CAF se pega tal cual sale de Banner
+ *     y se valida junto con SOLICITUDES ESPECIALES (cualquiera de las dos
+ *     puede faltar). Como el alumno escribe el NRC a mano, antes se depura
+ *     contra el UG201: varios NRC en una celda, código de curso en vez de NRC,
+ *     NRC inexistente, NRC que no coincide con el nombre del curso, campos
+ *     invertidos, duplicados (también contra SOLICITUDES ESPECIALES) y
+ *     categoría "Otro"/"Error de Proyección" con motivo explícito.
+ *   - SOLICITUDES_VALIDACION: columnas ORIGEN, FILA ORIGEN, NRC INFORMADO (CAF)
+ *     y NOTAS CAF. RESUMEN: sección CAF. Reporte de cierre: la categoría indica
+ *     "· vía CAF" para responder por ese canal.
  *
  * Novedades v21:
  *   - Hoja HORARIO (horario de la Facultad, con evaluaciones que no están en el
@@ -54,6 +68,14 @@
  *   - "Tope de evaluaciones" (NO VÁLIDA) es solo evaluación contra evaluación.
  *     Una prueba que coincide con una clase/ayudantía/laboratorio de otro curso
  *     queda como observación para revisar.
+ *
+ *   - v21.3: REGLA del RA311 con número de orden delante del código (bloques de
+ *     mención/minor: "2 ICA3240", "2IOC4207", "1-ICI3102") se lee como el código
+ *     de curso; antes quedaba "2ICA3240" y el ramo aprobado no se reconocía
+ *     (falso positivo de requisitos). Además, MATERIA+CURSO del RA311 se usa
+ *     como respaldo ("CURSO CURSADO RA311") cuando difiere de la REGLA, y
+ *     ALERTAS informa las reglas prefijadas y las de formato no reconocido.
+ *     El mensaje al estudiante ya no arrastra "Alt2:" en el nombre del ramo.
  *
  * Novedades v20.1:
  *   - Reporte de cierre: se crea con configuración regional en_US mientras se
@@ -243,6 +265,7 @@ const SH = {
   R_VIGENTES: 'UG101 VIGENTES',
   R_PROMEDIOS: 'UG305 PROMEDIOS',
   R_SOLICITUDES: 'SOLICITUDES ESPECIALES',
+  R_CAF: 'CAF',
 
   // Nombres antiguos (respaldo)
   CUMPLIMIENTO: 'CUMPLIMIENTO MALLA',
@@ -512,6 +535,7 @@ function crearHojasNecesarias() {
     if (!hasLegacy) addSheet(name, null);
   }
   addSheet(SH.R_SOLICITUDES, null);
+  addSheet(SH.R_CAF, CAF_HEADERS_);
 
   const msg = created.length
     ? 'Hojas creadas o completadas:\n• ' + created.join('\n• ')
@@ -990,6 +1014,13 @@ function loadContext_(ss) {
     if (!m) { m = new Map(); extraApproved.set(rut, m); }
     for (const c of codes) if (!m.has(c)) m.set(c, 'CODIGO ALTERNATIVO');
   }
+  // Curso efectivamente cursado y aprobado (MATERIA+CURSO del RA311) cuando
+  // difiere de la REGLA: respaldo ante reglas con formatos no previstos.
+  for (const [rut, codes] of cum.cursadoApprovedByRut.entries()) {
+    let m = extraApproved.get(rut);
+    if (!m) { m = new Map(); extraApproved.set(rut, m); }
+    for (const c of codes) if (!m.has(c)) m.set(c, 'CURSO CURSADO RA311');
+  }
 
   // Carrera y mención: UG101 (alumnos vigentes) si está disponible; si no, RA311.
   const carreraByRut = new Map(cum.carreraByRut);
@@ -1206,6 +1237,16 @@ function loadInputs_(ss, general) {
   };
 
   const cumplimiento = loadOne('RA311', true, normalizeCumplimiento_);
+  if (cumplimiento && cumplimiento.reglasPrefijadas && cumplimiento.reglasPrefijadas.size) {
+    const ej = Array.from(cumplimiento.reglasPrefijadas.entries()).slice(0, 8).map(([a, b]) => `"${a}"→${b}`).join(', ');
+    alerts.push(['RA311 REGLAS CON PREFIJO', cumplimiento.reglasPrefijadas.size,
+      `Reglas de mención/minor con número de orden delante del código; se leen como el código de curso. Ej.: ${ej}.`]);
+  }
+  if (cumplimiento && cumplimiento.reglasNoReconocidas && cumplimiento.reglasNoReconocidas.size) {
+    alerts.push(['RA311 REGLAS NO RECONOCIDAS', cumplimiento.reglasNoReconocidas.size,
+      `Reglas que contienen un código de curso con un formato no reconocido (se usa MATERIA+CURSO como respaldo): ` +
+      Array.from(cumplimiento.reglasNoReconocidas).slice(0, 10).map(x => `"${x}"`).join(', ') + '.']);
+  }
   const capp = loadOne('RA307', false, normalizeCapp_);
   const nrc = loadOne('UG201', true, normalizeNrc_);
   const alumnos = loadOne('UG101', false, normalizeAlumnos_);
@@ -1361,11 +1402,21 @@ function normalizeRamos_(t) {
 function normalizeCumplimiento_(t) {
   const g = colGetter_(t);
   const original = g.has('DESCRIPCION REGLA');
-  const out = [['RUT', 'CODIGO', 'ESTADO CURSO', 'CREDITOS', 'CARRERA', 'PERIODO CURSADO', 'NRC', 'TITULO ALTERNATIVO', 'CODIGO ALTERNATIVO']];
+  const out = [['RUT', 'CODIGO', 'ESTADO CURSO', 'CREDITOS', 'CARRERA', 'PERIODO CURSADO', 'NRC', 'TITULO ALTERNATIVO', 'CODIGO ALTERNATIVO', 'CODIGO CURSADO']];
+  const prefijadas = new Map();      // regla original -> código canónico ("2 ICA3240" -> ICA3240)
+  const noReconocidas = new Set();   // reglas con un código adentro que no se pudo aislar
 
   for (const r of t.rows) {
     if (isRowEmpty_(r)) continue;
-    const code = g.has('CODIGO') ? g.get(r, 'CODIGO') : g.get(r, 'REGLA');
+    const rawCode = g.has('CODIGO') ? g.get(r, 'CODIGO') : g.get(r, 'REGLA');
+    const rc = canonicalRuleCode_(rawCode);
+    const code = rc.code;
+    if (rc.prefixed) prefijadas.set(asText_(rawCode).trim(), code);
+    else if (rc.unrecognized) noReconocidas.add(asText_(rawCode).trim());
+
+    // Curso efectivamente cursado (MATERIA+CURSO). Sirve de respaldo cuando la
+    // REGLA no es un código de curso limpio o la regla se cumplió con otro curso.
+    const cursado = original ? codeFromMateriaCurso_(g.get(r, 'MATERIA'), g.get(r, 'CURSO')) : '';
 
     let estado;
     if (g.has('ESTADO CURSO')) {
@@ -1384,17 +1435,40 @@ function normalizeCumplimiento_(t) {
 
     out.push([
       g.get(r, 'RUT'),
-      cleanCode_(code),
+      code,
       asText_(estado).trim().toUpperCase(),
       g.get(r, 'CREDITOS', 'CRÉDITOS', 'CREDITO', 'CRÉDITO'),
       g.get(r, 'CARRERA', 'CARRERA BANNER 2026', 'CARRERA BANNER'),
       g.get(r, 'PERIODO CURSADO'),
       g.get(r, 'NRC'),
       original ? g.get(r, 'TITULO') : g.get(r, 'TITULO ALTERNATIVO'),
-      g.get(r, 'CODIGO ALTERNATIVO', 'CÓDIGO ALTERNATIVO', 'CODIGO_ALTERNATIVO')
+      g.get(r, 'CODIGO ALTERNATIVO', 'CÓDIGO ALTERNATIVO', 'CODIGO_ALTERNATIVO'),
+      cursado && cursado !== code ? cursado : ''
     ]);
   }
+  out.reglasPrefijadas = prefijadas;
+  out.reglasNoReconocidas = noReconocidas;
   return out;
+}
+
+/**
+ * REGLA del RA311 -> código de curso canónico.
+ * Los bloques de mención/minor numeran sus reglas con un prefijo de orden:
+ * "2 ICA3240", "2IOC4207", "1-ICI3102". Se quita el prefijo solo cuando lo que
+ * queda es un código de curso válido; las reglas genéricas ("2ELEC ESP",
+ * "2CEG", "OPT PEG 1", "CEG02") quedan intactas.
+ * unrecognized = la regla contiene un código de curso pero tiene otra forma
+ * (p. ej. "MEN-ICA3240"): se informa en ALERTAS para revisarla.
+ */
+const COURSE_CODE_RE_ = /^[A-Z]{2,4}\d{3,4}[A-Z]?$/;
+const RULE_ORDER_PREFIX_RE_ = /^\d{1,2}\s*[-_.:)]?\s*([A-Z]{2,4}\s*\d{3,4}[A-Z]?)$/;
+function canonicalRuleCode_(v) {
+  const s = asText_(v).replace(/\u00A0/g, ' ').trim().toUpperCase();
+  const plain = cleanCode_(s);
+  if (!plain || COURSE_CODE_RE_.test(plain)) return { code: plain, prefixed: false, unrecognized: false };
+  const m = s.match(RULE_ORDER_PREFIX_RE_);
+  if (m) return { code: cleanCode_(m[1]), prefixed: true, unrecognized: false };
+  return { code: plain, prefixed: false, unrecognized: /[A-Z]{2,4}\s*\d{4}/.test(s) };
 }
 
 /** RA307 -> RUT, CODIGO, ESTADO CURSO (APROBADO si nota >= 4,0 o APR). */
@@ -2101,7 +2175,7 @@ function buildNaturalMissingPrereqsExplanation_(detailRaw) {
 }
 
 function cleanTechnicalRequirementTitle_(value) {
-  return asText_(value)
+  return asText_(value).trim()
     .replace(/^OR:\s*no cumple ninguna alternativa\s*→\s*/i, '')
     .replace(/^Alt\d+:\s*/i, '')
     .replace(/^Plan alumno:\s*/i, '')
@@ -2819,8 +2893,10 @@ function buildCumplimientoIndex_(data) {
   const cNrc = findColOneOf_(h, ['NRC']);
   const cTitAlt = findColOneOf_(h, ['TITULO ALTERNATIVO']);
   const cAlt = findColOneOf_(h, ['CODIGO ALTERNATIVO', 'CÓDIGO ALTERNATIVO', 'CODIGO_ALTERNATIVO']);
+  const cCursado = findColOneOf_(h, ['CODIGO CURSADO']);
 
   const statusByRut = new Map();
+  const cursadoApprovedByRut = new Map();
   const carreraByRut = new Map();
   const sctRawByRut = new Map();
   const sctUnitsByRut = new Map();   // rut -> Map(llaveCurso -> créditos)
@@ -2861,6 +2937,15 @@ function buildCumplimientoIndex_(data) {
     if (!u) { u = new Map(); sctUnitsByRut.set(rut, u); }
     u.set(unitKey, Math.max(u.get(unitKey) || 0, add));
 
+    if (cCursado !== null) {
+      const cc = cleanCode_(row[cCursado]);
+      if (cc) {
+        let s = cursadoApprovedByRut.get(rut);
+        if (!s) { s = new Set(); cursadoApprovedByRut.set(rut, s); }
+        s.add(cc);
+      }
+    }
+
     if (cAlt !== null) {
       const parts = asText_(row[cAlt]).split(/[,;|/]+/).map(cleanCode_).filter(Boolean);
       if (parts.length) {
@@ -2878,7 +2963,7 @@ function buildCumplimientoIndex_(data) {
     sctByRut.set(rut, s);
   }
 
-  return { statusByRut, carreraByRut, sctByRut, sctRawByRut, altApprovedByRut };
+  return { statusByRut, carreraByRut, sctByRut, sctRawByRut, altApprovedByRut, cursadoApprovedByRut };
 }
 
 function buildCappApprovedIndex_(data) {
@@ -3525,7 +3610,7 @@ function writeResumenOutput_(ss, ctx, result, tracking, createdCfg, secs, cupos,
   const add = (...r) => rows.push(r);
   const blank = () => rows.push([]);
 
-  add('AUDITORÍA TOMA DE RAMOS (v21.2)');
+  add('AUDITORÍA TOMA DE RAMOS (v21.3)');
   add('Fecha de ejecución', Utilities.formatDate(ctx.now, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   add('Duración (s)', secs);
   add('Inscripciones analizadas', ctx.ramos.rows.length);
@@ -4680,10 +4765,16 @@ function solicitudesToastText_(sol) {
 ========================= */
 function analyzeSolicitudes_(ss, ctx, auditResult) {
   const found = findSolicitudesSheet_(ss);
-  if (!found) return { disponible: false, validasPorNrc: new Map() };
+  const cafSheet = ss.getSheetByName(SH.R_CAF);
+  const cafHeader = cafSheet ? findCafHeaderRow_(cafSheet) : -1;
+  if (!found && cafHeader < 0) return { disponible: false, validasPorNrc: new Map() };
 
   const cfg = readSolicitudesConfig_(ctx.general);
-  const alerts = found.alerts.slice();
+  const alerts = found ? found.alerts.slice() : [];
+  if (cafSheet && cafHeader < 0 && cafSheet.getLastRow() > 1) {
+    alerts.push(['CAF SIN ENCABEZADOS', SH.R_CAF,
+      `La hoja ${SH.R_CAF} tiene datos pero no se encontraron los encabezados ${CAF_REQ_.join(', ')}: no se leyó.`]);
+  }
 
   // Universo de asignaturas válidas: códigos presentes en el UG307 del período
   // revisado o en el catálogo de algún plan de estudios (CONFIG_PLANES). Un curso
@@ -4696,8 +4787,16 @@ function analyzeSolicitudes_(ss, ctx, auditResult) {
 
   const hf = readHorarioFacultad_(ss, ctx.general, cfg);
   const horario = buildHorarioIndex_(ctx.nrcData, ctx, codigosValidos, cfg, hf);
-  const sols = readSolicitudes_(found.sheet, found.headerRow);
-  const audit = auditarSolicitudes_(ctx, sols, catalogByRut);
+  const sols = found ? readSolicitudes_(found.sheet, found.headerRow) : [];
+  const fuentes = found ? [found.sheet.getName()] : [];
+  let caf = null;
+  if (cafHeader >= 0) {
+    caf = readCafSolicitudes_(cafSheet, cafHeader, horario, ctx, sols);
+    sols.push(...caf.sols);
+    alerts.push(...caf.alerts);
+    fuentes.push(SH.R_CAF);
+  }
+  const audit = auditarSolicitudes_(ctx, sols.filter(s => !s.excluirMotivo), catalogByRut);
 
   // Casos abiertos de la auditoría (inscripciones reales) por alumno
   const casosPorRut = new Map();
@@ -4799,17 +4898,22 @@ function analyzeSolicitudes_(ss, ctx, auditResult) {
     motivosNoValida: new Map(),
     validas: sols.filter(s => s.valida).length,
     validasEstudiantesNrc: Array.from(validasPorNrc.values()).reduce((a, x) => a + x.size, 0),
-    validasPorCategoria: new Map()
+    validasPorCategoria: new Map(),
+    porOrigen: new Map()
   };
   for (const s of sols) {
     incMap_(stats.porResultado, s.resultado);
     if (s.resultado === SOL_RES_.NO_VALIDA) for (const t of new Set(s.tags)) incMap_(stats.motivosNoValida, t);
     if (s.valida) incMap_(stats.validasPorCategoria, s.categoria || '(sin categoría)');
+    const o = stats.porOrigen.get(s.origen) || { total: 0, validas: 0 };
+    o.total++; if (s.valida) o.validas++;
+    stats.porOrigen.set(s.origen, o);
   }
 
   return {
     disponible: true,
-    hoja: found.sheet.getName(),
+    hoja: fuentes.join(' + '),
+    cafStats: caf ? caf.stats : null,
     cfg, horario, solicitudes: sols, validasPorNrc,
     porNrc: [], topesResumen, stats, alerts
   };
@@ -4918,10 +5022,376 @@ function readSolicitudes_(sheet, headerRow) {
       error: asText_(g(r, 'ERROR')).trim(),
       categoria: asText_(g(r, 'ERROR CATEGORIA')).trim(),
       motivo: asText_(g(r, 'MOTIVO')).trim(),
-      estado: asText_(g(r, 'ESTADO')).trim()
+      estado: asText_(g(r, 'ESTADO')).trim(),
+      origen: SH.R_SOLICITUDES, nrcInformado: '', notas: [], avisos: []
     });
   });
   return out;
+}
+
+/* =========================
+   CAF (Comunicación Alumno Facultad) · v21.4
+   Hoja CAF: el "Listado de Solicitudes" de Banner tal cual se descarga
+   (Carrera, Categoría, RUT, Alumno, Curso, Estado, F.Registro, F.Respuesta,
+   Solicitud, Respuesta, Adjunto, NRC, Nombre del curso, Error de Inscripción,
+   Detalle). Puede traer una fila de título arriba del encabezado.
+
+   Cada registro se convierte en una solicitud equivalente a las de
+   SOLICITUDES ESPECIALES y se valida con el mismo motor. Como el alumno
+   escribe a mano NRC, nombre y motivo, antes se depura contra el UG201:
+     · NRC con texto o varios NRC ("7557; 7558", "7558 o 8310"): se leen
+       todos; se mantiene un NRC por asignatura y el resto queda como
+       alternativas (para no contar al alumno en varias secciones).
+     · Código de curso en vez de NRC ("IOC4101", o "3104" que es ICC3104):
+       si la asignatura tiene un solo NRC en el período se usa ese NRC
+       (aviso); si tiene varios, la solicitud queda EXCLUIDA con la lista.
+     · NRC que no existe en el UG201 o vacío ("no tengo", "000000"): EXCLUIDA.
+     · NRC cuyo título en el UG201 no coincide con el nombre escrito: se
+       valida el NRC informado, con aviso (VÁLIDA CON OBSERVACIONES) y los
+       NRC que sí coinciden con el nombre.
+     · NRC y nombre invertidos: se corrigen.
+     · Duplicadas (mismo RUT y NRC en SOLICITUDES ESPECIALES o en otra fila
+       CAF): EXCLUIDA. Dentro del CAF se conserva la pendiente más antigua
+       (o, si ninguna está pendiente, la gestión más reciente).
+     · Categoría (Error de Inscripción): "Otro" y "Error de Proyección" se
+       reclasifican solo si el detalle lo dice explícitamente y sin negación
+       (tope, exceso de créditos, sección cerrada / sin cupos). "No aparece
+       ninguna sección" NO se asume sección cerrada.
+     · NRC en conflicto (topes): si el detalle menciona un NRC del UG201
+       distinto de los que pide el alumno, se usa como tope declarado.
+     · Registros de otro período (Categoría "Toma de Ramos AAAA-SS" distinta
+       al período revisado) se omiten.
+   Para corregir un caso: editar el NRC en la hoja CAF y volver a ejecutar.
+========================= */
+const CAF_HEADERS_ = ['Carrera', 'Categoría', 'RUT', 'Alumno', 'Curso', 'Estado', 'F.Registro', 'F.Respuesta',
+  'Solicitud', 'Respuesta', 'Adjunto', 'NRC', 'Nombre del curso', 'Error de Inscripción', 'Detalle'];
+const CAF_REQ_ = ['RUT', 'NRC', 'NOMBRE DEL CURSO', 'ERROR DE INSCRIPCION', 'DETALLE'];
+const CAF_SIM_OK_ = 0.6;      // nombre escrito vs título UG201: desde aquí "coincide"
+const CAF_SIM_CODIGO_ = 0.75; // para leer un número como código de curso
+
+function cafHeaderToken_(v) {
+  return normalizeHeaderToken_(asText_(v).replace(/\u00AD/g, ''));
+}
+
+/** Fila del encabezado del CAF (0-based) o -1. */
+function findCafHeaderRow_(sh) {
+  const lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
+  if (lastRow < 2 || lastCol < 5) return -1;
+  const top = sh.getRange(1, 1, Math.min(10, lastRow), Math.min(40, lastCol)).getValues();
+  for (let i = 0; i < top.length; i++) {
+    const set = new Set(top[i].map(cafHeaderToken_));
+    if (CAF_REQ_.every(k => set.has(k))) return i;
+  }
+  return -1;
+}
+
+/* ---- similitud de nombres de curso (tolerante a faltas de ortografía) ---- */
+const CAF_STOP_ = new Set(['DE', 'LA', 'LAS', 'EL', 'LOS', 'Y', 'E', 'EN', 'DEL', 'OF', 'THE', 'A', 'I', 'II', '1', '2', 'HI', 'AND', 'PARA']);
+function cafNorm_(s) {
+  return normalizeTitle_(asText_(s).replace(/\(.*?\)/g, ' ').replace(/\b[A-Za-z]{3}\s?\d{4}\b/g, ' '));
+}
+function cafRatio_(a, b) {
+  if (a === b) return 1;
+  if (!a.length || !b.length) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return 1 - prev[b.length] / Math.max(a.length, b.length);
+}
+/* Dos palabras "coinciden" si tienen las mismas 3 primeras letras (las faltas de
+   ortografía rara vez están al inicio; así MICROECONOMIA ≠ MACROECONOMIA) y se
+   parecen en al menos 80%. */
+function cafTokenIgual_(a, b) {
+  if (a === b) return true;
+  if (a.length < 4 || b.length < 4 || a.slice(0, 3) !== b.slice(0, 3)) return false;
+  return cafRatio_(a, b) >= 0.8;
+}
+/** Similitud 0–1 entre el nombre escrito por el alumno y un título: promedio de la
+ *  cobertura de palabras en ambos sentidos; o el texto completo sin espacios si
+ *  el alumno juntó o separó palabras ("ProyectosIndustrailes"). */
+function cafSim_(escrito, titulo) {
+  const ta = cafNorm_(escrito).split(' ').filter(t => t && !CAF_STOP_.has(t));
+  const tb = cafNorm_(titulo).split(' ').filter(t => t && !CAF_STOP_.has(t));
+  if (!ta.length || !tb.length) return 0;
+  const covA = ta.filter(t => tb.some(u => cafTokenIgual_(t, u))).length / ta.length;
+  const covB = tb.filter(u => ta.some(t => cafTokenIgual_(t, u))).length / tb.length;
+  const ja = ta.join(''), jb = tb.join('');
+  const junto = ja.slice(0, 3) === jb.slice(0, 3) ? cafRatio_(ja, jb) : 0;
+  return Math.max((covA + covB) / 2, junto >= 0.85 ? junto : 0);
+}
+
+/** Fecha/hora de registro como número (para ordenar). */
+function cafTs_(v) {
+  if (v instanceof Date) return v.getTime();
+  const m = asText_(v).trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  return m ? new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)).getTime() : 0;
+}
+
+/** Categoría efectiva: solo reclasifica 'Otro' / 'Error de Proyección' si el detalle es explícito. */
+function cafCategoriaSugerida_(declarada, detalle) {
+  const dec = normalizeHeaderToken_(declarada);
+  if (dec !== 'OTRO' && dec !== 'ERROR DE PROYECCION') return '';
+  const d = cafNorm_(detalle);
+  const neg = /\b(SIN|NO|NI|NINGUN|NO TIENE|NO EXISTIRIAN|NO HAY)\b (\w+ ){0,2}TOPES?\b/;
+  if (/\bTOP(A|AN|E|ES|ABA|ABAN)\b/.test(d) && !neg.test(d)) return 'Tope de Horario';
+  if (/(EXCES\w* (DE )?(\d+ )?CREDITO|SOBRECARGA|PASAR\w* (EN )?\d+ CREDITO)/.test(d)) return 'Créditos máximos excedidos';
+  if (/(CERRAD|SIN CUPOS?\b|NO (HABIA|HABIAN|HAY|QUEDA|QUEDABAN) CUPOS?)/.test(d)) return 'Sección cerrada';
+  return '';
+}
+
+/** Período Banner (202710) desde "Toma de Ramos 2027-10"; '' si no se reconoce. */
+function cafPeriodo_(categoria) {
+  const m = asText_(categoria).match(/(\d{4})\s*-\s*(\d{2})/);
+  return m ? m[1] + m[2] : '';
+}
+
+/**
+ * Lee la hoja CAF y devuelve solicitudes con la misma forma que readSolicitudes_.
+ * solsSE: solicitudes ya leídas de SOLICITUDES ESPECIALES (para duplicados).
+ */
+function readCafSolicitudes_(sheet, headerRow, horario, ctx, solsSE) {
+  const data = sheet.getDataRange().getValues();
+  const hdr = data[headerRow].map(cafHeaderToken_);
+  const col = name => hdr.indexOf(name);
+  const g = (r, name) => { const c = col(name); return c < 0 ? '' : r[c]; };
+  const cCat = hdr.findIndex(h => h.indexOf('CATEGOR') === 0);
+
+  // Títulos por código (UG201 del período + catálogos) y códigos por número de curso
+  const titulosCodigo = new Map();
+  const addTit = (cod, tit) => {
+    if (!cod || !tit) return;
+    if (!titulosCodigo.has(cod)) titulosCodigo.set(cod, new Set());
+    titulosCodigo.get(cod).add(asText_(tit).trim());
+  };
+  for (const info of horario.nrc.values()) addTit(info.codigo, info.titulo);
+  for (const cat of (ctx.planCatalogs || [])) for (const [cod, tit] of cat.codeToTitle.entries()) addTit(cod, tit);
+  const codigosPorNumero = new Map();
+  for (const cod of titulosCodigo.keys()) {
+    const m = cod.match(/^[A-Z]{3}(\d{4})$/);
+    if (!m) continue;
+    if (!codigosPorNumero.has(m[1])) codigosPorNumero.set(m[1], []);
+    codigosPorNumero.get(m[1]).push(cod);
+  }
+  const simCodigo = (nombre, cod) => {
+    let best = 0;
+    for (const t of (titulosCodigo.get(cod) || [])) best = Math.max(best, cafSim_(nombre, t));
+    return best;
+  };
+  const simNrc = (nombre, info) => {
+    let best = cafSim_(nombre, info.titulo);
+    for (const c of horario.asigDeCodigo(info.codigo).codigos) best = Math.max(best, simCodigo(nombre, c));
+    return best;
+  };
+  // NRC del período cuyo título coincide con el nombre escrito (sugerencias)
+  const nrcsPorNombre = nombre => {
+    if (!cafNorm_(nombre)) return [];
+    const out = [];
+    for (const info of horario.nrc.values()) {
+      if (info.valido && simNrc(nombre, info) >= 0.8) out.push(info);
+    }
+    return out.sort((a, b) => a.codigo.localeCompare(b.codigo) || a.nrc.localeCompare(b.nrc));
+  };
+  const fmtNrcs = infos => infos.slice(0, 8).map(i => `${i.nrc} (${i.codigo} secc. ${i.secc || '-'})`).join(', ') +
+    (infos.length > 8 ? ` y ${infos.length - 8} más` : '');
+  const nrcsDeAsig = cod => horario.asigDeCodigo(cod).nrcs.map(n => horario.nrc.get(n)).filter(Boolean);
+
+  const stats = { registros: 0, otroPeriodo: 0, solicitudes: 0, sinNrc: 0, duplicadas: 0, alternativas: 0,
+    nombreNoCoincide: 0, nrcDeducido: 0, invertidos: 0, reclasificadas: 0 };
+  const candidatos = [];
+
+  data.slice(headerRow + 1).forEach((r, i) => {
+    if (isRowEmpty_(r)) return;
+    const rut = cleanRut_(g(r, 'RUT'));
+    if (!rut) return;
+    stats.registros++;
+    const fila = headerRow + i + 2;
+    const per = cCat >= 0 ? cafPeriodo_(r[cCat]) : '';
+    if (per && ctx.period && per !== ctx.period) { stats.otroPeriodo++; return; }
+
+    let nrcRaw = asText_(g(r, 'NRC')).trim();
+    if (nrcRaw.endsWith('.0')) nrcRaw = nrcRaw.slice(0, -2);
+    let nombreCurso = asText_(g(r, 'NOMBRE DEL CURSO')).trim();
+    const notas = [], avisos = [];
+    if (!/\d/.test(nrcRaw) && /^\d{3,5}(\.0)?$/.test(nombreCurso)) {
+      [nrcRaw, nombreCurso] = [nombreCurso.replace(/\.0$/, ''), nrcRaw];
+      notas.push('NRC y nombre del curso venían invertidos (se corrigió)');
+      stats.invertidos++;
+    }
+
+    const catDecl = asText_(g(r, 'ERROR DE INSCRIPCION')).trim();
+    const detalle = asText_(g(r, 'DETALLE')).trim();
+    const sug = cafCategoriaSugerida_(catDecl, detalle);
+    if (sug) { notas.push(`Categoría declarada "${catDecl}" reclasificada a "${sug}" según el detalle`); stats.reclasificadas++; }
+
+    const base = {
+      origen: 'CAF', fila, rut, rutRaw: asText_(g(r, 'RUT')).trim(),
+      nombre: asText_(g(r, 'ALUMNO')).replace('/', ' ').trim(),
+      carreraSol: asText_(g(r, 'CARRERA')).trim(), catalogo: '',
+      nombreCurso, error: '', categoria: sug || catDecl, catDeclarada: catDecl,
+      motivo: detalle, estado: asText_(g(r, 'ESTADO')).trim(),
+      ts: cafTs_(g(r, 'F.REGISTRO')), nrcInformado: nrcRaw
+    };
+
+    // Interpretación de cada token del campo NRC
+    const tokens = nrcRaw.match(/[A-Za-z]{3}\s?\d{4}|\d+/g) || [];
+    const aceptados = [];   // { nrc, info, avisos: [] }
+    const problemas = [];
+    const porCodigo = (cod, origenTxt) => {
+      const infos = nrcsDeAsig(cod);
+      if (infos.length === 1) {
+        aceptados.push({ nrc: infos[0].nrc, info: infos[0], avisos: [`${origenTxt}; se usó el único NRC del período (${infos[0].nrc})`], deducido: true });
+      } else if (!infos.length) {
+        problemas.push(`${origenTxt}, que no tiene NRC en el período ${ctx.period}`);
+      } else {
+        problemas.push(`${origenTxt}, que tiene varios NRC: ${fmtNrcs(infos)}. Indicar el NRC en la hoja CAF`);
+      }
+    };
+    for (const t of tokens) {
+      if (/^[A-Za-z]/.test(t)) {
+        const cod = cleanCode_(t);
+        porCodigo(cod, `Informa el código ${cod} en vez del NRC`);
+        continue;
+      }
+      if (/^0+$/.test(t) || t.length < 3 || t.length > 5) { problemas.push(`NRC no válido ("${nrcRaw}")`); continue; }
+      const info = horario.nrc.get(t);
+      // ¿Es el número de un código de curso cuyo título coincide con el nombre escrito?
+      const comoCodigo = (codigosPorNumero.get(t.padStart(4, '0')) || [])
+        .filter(c => simCodigo(nombreCurso, c) >= CAF_SIM_CODIGO_);
+      if (info) {
+        const s = nombreCurso ? simNrc(nombreCurso, info) : 1;
+        if (s >= CAF_SIM_OK_ || !comoCodigo.length) {
+          const av = [];
+          if (s < CAF_SIM_OK_) {
+            const alt = nrcsPorNombre(nombreCurso).filter(x => x.nrc !== t);
+            av.push(`El NRC ${t} es ${info.codigo} ${info.titulo}, pero el alumno escribió "${nombreCurso}"` +
+              (alt.length ? `; NRC que coinciden con el nombre: ${fmtNrcs(alt)}` : '') + '. Verificar con el alumno');
+          }
+          aceptados.push({ nrc: t, info, avisos: av, noCoincide: s < CAF_SIM_OK_ });
+          continue;
+        }
+      }
+      if (comoCodigo.length) {
+        porCodigo(comoCodigo[0], `"${t}" corresponde al código ${comoCodigo.join('/')} y no a un NRC`);
+        continue;
+      }
+      const alt = nrcsPorNombre(nombreCurso);
+      problemas.push(`El NRC ${t} no existe en el UG201 del período ${ctx.period}` + (alt.length ? `; NRC que coinciden con el nombre: ${fmtNrcs(alt)}` : ''));
+    }
+    if (!tokens.length) {
+      const alt = nrcsPorNombre(nombreCurso);
+      problemas.push(`Sin NRC ("${nrcRaw}")` + (alt.length ? `; NRC que coinciden con el nombre: ${fmtNrcs(alt)}` : ''));
+    }
+
+    if (!aceptados.length) {
+      stats.sinNrc++;
+      candidatos.push(Object.assign({}, base, {
+        nrc: nrcRaw || '(sin NRC)', code: '', notas, avisos,
+        excluirMotivo: `CAF sin NRC utilizable: ${problemas.join(' | ')}`
+      }));
+      return;
+    }
+    if (problemas.length) notas.push(...problemas);
+
+    // Un NRC por asignatura dentro del mismo registro; el resto son alternativas
+    const vistosAsig = new Map();
+    for (const a of aceptados) {
+      const clave = horario.asigDeCodigo(a.info.codigo).clave;
+      if (vistosAsig.has(clave)) { vistosAsig.get(clave).alternativas.push(a.nrc); stats.alternativas++; continue; }
+      a.alternativas = [];
+      vistosAsig.set(clave, a);
+    }
+    const varios = vistosAsig.size > 1;
+    for (const a of vistosAsig.values()) {
+      const n = [...notas];
+      if (a.alternativas.length) n.push(`Alternativas indicadas por el alumno: ${a.alternativas.join(', ')}`);
+      if (varios) n.push(`El registro pide varias asignaturas (${nrcRaw}); se separó una solicitud por asignatura`);
+      if (a.noCoincide) stats.nombreNoCoincide++;
+      if (a.deducido) stats.nrcDeducido++;
+      candidatos.push(Object.assign({}, base, {
+        nrc: a.nrc, code: a.info.codigo, notas: n, avisos: avisos.concat(a.avisos), multi: tokens.length > 1
+      }));
+    }
+  });
+
+  // Duplicados: con SOLICITUDES ESPECIALES y dentro del CAF
+  const seKey = new Map();
+  for (const s of solsSE) if (!seKey.has(`${s.rut}|${s.nrc}`)) seKey.set(`${s.rut}|${s.nrc}`, s);
+  const grupos = new Map();
+  for (const c of candidatos) {
+    if (c.excluirMotivo) continue;
+    const k = `${c.rut}|${c.nrc}`;
+    const se = seKey.get(k);
+    if (se) {
+      c.excluirMotivo = `Duplicada: el alumno ya pidió el NRC ${c.nrc} en ${SH.R_SOLICITUDES} (fila ${se.fila})`;
+      stats.duplicadas++;
+      continue;
+    }
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(c);
+  }
+  for (const lst of grupos.values()) {
+    if (lst.length < 2) continue;
+    const pend = lst.filter(c => normalizeHeaderToken_(c.estado) === 'PENDIENTE').sort((a, b) => ((a.multi ? 1 : 0) - (b.multi ? 1 : 0)) || a.ts - b.ts);
+    const resto = lst.filter(c => normalizeHeaderToken_(c.estado) !== 'PENDIENTE').sort((a, b) => ((a.multi ? 1 : 0) - (b.multi ? 1 : 0)) || b.ts - a.ts);
+    const orden = pend.concat(resto);
+    const keep = orden[0];
+    for (const d of orden.slice(1)) {
+      d.excluirMotivo = `Duplicada: misma solicitud (RUT y NRC) que la fila ${keep.fila} del CAF`;
+      keep.notas.push(`Repetida en la fila ${d.fila} del CAF (${d.estado})`);
+      stats.duplicadas++;
+    }
+  }
+
+  // Alternativas sobrantes: un registro con varios NRC cuya asignatura el alumno ya pide en otra fila
+  const asigPedidas = new Map();   // rut -> Map(clave -> fila)
+  const claveDe = c => c.code ? horario.asigDeCodigo(c.code).clave : '';
+  for (const c of solsSE.concat(candidatos)) {
+    if (c.excluirMotivo || c.multi) continue;
+    const cod = c.code || (horario.nrc.get(c.nrc) || {}).codigo || '';
+    if (!cod) continue;
+    if (!asigPedidas.has(c.rut)) asigPedidas.set(c.rut, new Map());
+    asigPedidas.get(c.rut).set(horario.asigDeCodigo(cod).clave, `${c.origen === 'CAF' ? 'CAF' : SH.R_SOLICITUDES} fila ${c.fila}`);
+  }
+  for (const c of candidatos) {
+    if (c.excluirMotivo || !c.multi) continue;
+    const donde = (asigPedidas.get(c.rut) || new Map()).get(claveDe(c));
+    if (donde) {
+      c.excluirMotivo = `Alternativa: el alumno ya pide esta asignatura en ${donde}`;
+      stats.alternativas++;
+    }
+  }
+
+  // ERROR (NRC en conflicto declarado) para solicitudes de tope
+  const pedidosPorRut = new Map();
+  for (const c of solsSE.concat(candidatos)) {
+    if (!pedidosPorRut.has(c.rut)) pedidosPorRut.set(c.rut, new Set());
+    pedidosPorRut.get(c.rut).add(c.nrc);
+  }
+  for (const c of candidatos) {
+    if (c.excluirMotivo || normalizeHeaderToken_(c.categoria).indexOf('TOPE') === -1) continue;
+    const pedidos = pedidosPorRut.get(c.rut);
+    const enDetalle = (c.motivo.match(/(?:^|\D)(\d{4,5})(?!\d)/g) || []).map(x => x.replace(/\D/g, ''));
+    const conflicto = enDetalle.find(n => !pedidos.has(n) && horario.nrc.has(n) && !(+n >= 2020 && +n <= 2035));
+    if (conflicto) c.error = `Tope de horario con NRC ${conflicto} (declarado por el alumno en CAF)`;
+    else c.notas.push('Tope sin NRC en conflicto reconocible en el detalle: se busca en su carga inscrita');
+  }
+
+  const sols = candidatos.map((c, i) => Object.assign(c, { key: `CAF|${c.rut}|${c.nrc}|${i}` }));
+  stats.solicitudes = sols.filter(s => !s.excluirMotivo).length;
+
+  const alerts = [];
+  if (stats.sinNrc) alerts.push(['CAF SIN NRC UTILIZABLE', stats.sinNrc,
+    `${stats.sinNrc} registro(s) del CAF sin NRC válido (quedan EXCLUIDA con el detalle en ${SH.OUT_SOL_VALID}). Corregir el NRC en la hoja ${SH.R_CAF} y volver a ejecutar.`]);
+  if (stats.nombreNoCoincide) alerts.push(['CAF NRC Y NOMBRE NO COINCIDEN', stats.nombreNoCoincide,
+    `${stats.nombreNoCoincide} solicitud(es) CAF cuyo NRC no corresponde al curso que escribió el alumno: se validó el NRC informado (VÁLIDA CON OBSERVACIONES como máximo). Ver OBSERVACIONES en ${SH.OUT_SOL_VALID}.`]);
+  if (stats.otroPeriodo) alerts.push(['CAF DE OTRO PERIODO', stats.otroPeriodo,
+    `${stats.otroPeriodo} registro(s) de la hoja ${SH.R_CAF} con una categoría de otro período: se omitieron.`]);
+  return { sols, stats, alerts };
 }
 
 /* =========================
@@ -4954,6 +5424,14 @@ function validarSolicitud_(s, ctx, horario, codigosValidos, cfg) {
   const codigoIncorrectoFactible = CODIGO_INCORRECTO_FACTIBLE_.has(a.estado);
   const nrcCorr = codigoIncorrectoFactible && /^\d+$/.test(cleanNrc_(a.nrcCorrecto)) ? cleanNrc_(a.nrcCorrecto) : '';
   s.nrcEfectivo = nrcCorr || s.nrc;
+
+  // 0) CAF: avisos de la depuración del NRC y registros sin NRC utilizable / duplicados
+  if (s.avisos && s.avisos.length) s.observaciones.push(...s.avisos);
+  if (s.excluirMotivo) {
+    fijar(SOL_RES_.EXCLUIDA);
+    s.observaciones.push(s.excluirMotivo);
+    return;
+  }
 
   // 1) Alcance: asignatura presente en UG307
   if (!codigosValidos.has(s.codigo)) {
@@ -5556,7 +6034,8 @@ function writeSolicitudesOutputs_(ss, sol) {
         s.criterios ? s.criterios.tiposTope.join(', ') : '',
         s.criterios ? s.criterios.alternativa : '',
         s.global ? s.global.nSol : '', s.global ? s.global.nTopes : '', s.global ? s.global.nValidas : '',
-        s.global ? s.global.credValidas : '', s.global ? s.global.detalle : ''
+        s.global ? s.global.credValidas : '', s.global ? s.global.detalle : '',
+        s.origen, s.fila, s.nrcInformado || '', (s.notas || []).join('\n')
       ]
     }));
   const shVal = writeSolTable_(ss, SH.OUT_SOL_VALID,
@@ -5568,9 +6047,10 @@ function writeSolicitudesOutputs_(ss, sol) {
       'CREDITOS INSCRITOS', 'CREDITOS CON ESTA SOLICITUD', 'PGAG (UG305)', 'REPROBADOS SEMESTRE ANTERIOR', 'REPROBADOS ULTIMO AÑO ACADEMICO',
       'TIPOS DE TOPE CON SU CARGA', 'SECCION COMPATIBLE CON CUPOS (NRC)',
       'SOLICITUDES PENDIENTES DEL ALUMNO', 'TOPES PEDIDOS POR EL ALUMNO', 'SOLICITUDES VALIDAS DEL ALUMNO',
-      'CREDITOS SI SE APRUEBAN TODAS SUS VALIDAS', 'DETALLE SOLICITUDES DEL ALUMNO'],
-    val, { 2: 200, 8: 200, 11: 170, 12: 380, 13: 320, 16: 200, 17: 170, 18: 280, 19: 280, 21: 320, 22: 280, 23: 420, 27: 200, 28: 220, 29: 140, 34: 380 },
-    [12, 13, 18, 19, 21, 22, 23, 27, 28, 34]);
+      'CREDITOS SI SE APRUEBAN TODAS SUS VALIDAS', 'DETALLE SOLICITUDES DEL ALUMNO',
+      'ORIGEN', 'FILA ORIGEN', 'NRC INFORMADO (CAF)', 'NOTAS CAF'],
+    val, { 2: 200, 8: 200, 11: 170, 12: 380, 13: 320, 16: 200, 17: 170, 18: 280, 19: 280, 21: 320, 22: 280, 23: 420, 27: 200, 28: 220, 29: 140, 34: 380, 35: 170, 37: 130, 38: 380 },
+    [12, 13, 18, 19, 21, 22, 23, 27, 28, 34, 38]);
   const cRes = 11;
   val.forEach((r, i) => {
     const color = SOL_RES_COLOR_[r.resultado];
@@ -5631,6 +6111,7 @@ function solicitudesResumenRows_(sol) {
   const s = sol.stats;
   rows.push(['Hoja usada', sol.hoja]);
   rows.push(['Solicitudes en el archivo', s.total]);
+  for (const [o, v] of s.porOrigen.entries()) rows.push([`  Origen ${o}`, `${v.total} (${v.validas} válidas)`]);
   for (const r of SOL_RES_ORDEN_) rows.push([`  ${r}`, s.porResultado.get(r) || 0]);
   rows.push(['Solicitudes válidas (con y sin observaciones)', s.validas]);
   rows.push(['Cupos solicitados válidos (alumnos distintos por NRC)', s.validasEstudiantesNrc]);
@@ -5641,6 +6122,20 @@ function solicitudesResumenRows_(sol) {
   rows.push(['  · que quedan sobre el umbral de ocupación con ellas', sol.porNrc.filter(r => r.alerta).length]);
   rows.push([`Pares de asignaturas con tope (≥ ${sol.cfg.umbralTopes} estudiantes con solicitud válida)`,
     `${sol.topesResumen.filter(r => r.alerta).length} de ${sol.topesResumen.length}`]);
+  const c = sol.cafStats;
+  if (c) {
+    rows.push(['CAF (Comunicación Alumno Facultad)']);
+    rows.push(['  Registros leídos en la hoja CAF', c.registros]);
+    if (c.otroPeriodo) rows.push(['  Omitidos por ser de otro período', c.otroPeriodo]);
+    rows.push(['  Solicitudes validadas (tras separar y depurar)', c.solicitudes]);
+    rows.push(['  Sin NRC utilizable (EXCLUIDA: corregir NRC en la hoja CAF)', c.sinNrc]);
+    rows.push(['  Duplicadas (EXCLUIDA)', c.duplicadas]);
+    rows.push(['  NRC alternativos descartados', c.alternativas]);
+    rows.push(['  NRC que no coincide con el nombre escrito (con aviso)', c.nombreNoCoincide]);
+    rows.push(['  NRC deducido desde un código de curso (con aviso)', c.nrcDeducido]);
+    rows.push(['  Categoría reclasificada según el detalle', c.reclasificadas]);
+    rows.push(['  NRC y nombre invertidos (corregidos)', c.invertidos]);
+  }
   return rows;
 }
 
@@ -6077,7 +6572,7 @@ function rcDatos_(ss, general) {
   });
   pend.sort((a, b) => a._o - b._o || asText_(a.CODIGO).localeCompare(asText_(b.CODIGO)) || a._ne.localeCompare(b._ne) || asText_(a.RUT).localeCompare(asText_(b.RUT)));
   const credTxt = s => { const a = asText_(s['CREDITOS INSCRITOS']), b = asText_(s['CREDITOS CON ESTA SOLICITUD']); return a || b ? `${a} → ${b}` : ''; };
-  const sol = pend.map((s, i) => [i + 1, s._acc, asText_(s.RUT), rcTitle_(s.NOMBRE), s.CARRERA, s.CATEGORIA, s.ASIGNATURA, s.CODIGO,
+  const sol = pend.map((s, i) => [i + 1, s._acc, asText_(s.RUT), rcTitle_(s.NOMBRE), s.CARRERA, asText_(s.CATEGORIA) + (asText_(s.ORIGEN) === SH.R_CAF ? ' · vía CAF' : ''), s.ASIGNATURA, s.CODIGO,
     rcNrc_(s['NRC SOLICITADO']), s._val ? s._ne : '', s._cupo, rcTitle_(s.RESULTADO).replace('Válida Con', 'Válida con').replace('No Válida', 'No válida'),
     s['MOTIVOS NO VALIDA'], s.OBSERVACIONES, credTxt(s), asText_(s['PGAG (UG305)']), asText_(s['TIPOS DE TOPE CON SU CARGA']),
     asText_(s['SOLICITUDES PENDIENTES DEL ALUMNO']) ? `${s['SOLICITUDES PENDIENTES DEL ALUMNO']} solicitudes · ${s['TOPES PEDIDOS POR EL ALUMNO']} con tope · ${s['SOLICITUDES VALIDAS DEL ALUMNO']} válidas` : '',
