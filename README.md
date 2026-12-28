@@ -16,7 +16,8 @@ Versión actual: **v21.4**.
 3. Pegar los reportes de Banner en sus hojas (reemplazar el contenido cada vez).
 4. Menú **Auditoría ▸ 2. Ejecutar auditoría completa**.
 5. Al cerrar la toma de ramos, **Auditoría ▸ 3. Generar reporte de cierre** (o se crea solo,
-   ver más abajo).
+   ver más abajo). Si después aparecen casos nuevos o se reabren, ejecutar la auditoría y
+   **Auditoría ▸ 4. Actualizar reporte de cierre**.
 
 ## Hojas de reportes
 
@@ -135,6 +136,16 @@ PE, CUPOS, SOLICITUDES, BAJA INSCRIPCIÓN y OTROS.
 
 - Se crea solo una vez, en la primera ejecución desde `FECHA_CIERRE_TOMA_RAMOS`; el
   enlace queda en `REPORTE_CIERRE_GENERADO` y en RESUMEN. Borrar ese valor para crear otro.
+- El menú 3 crea uno nuevo a pedido y también registra su enlace en `REPORTE_CIERRE_GENERADO`.
+- **Actualizar** (menú 4, o en cada ejecución con `REPORTE_CIERRE_ACTUALIZAR = SI`): reescribe
+  el reporte de `REPORTE_CIERRE_GENERADO` con la última ejecución, en el mismo archivo. Conserva
+  lo completado por el equipo (columnas amarillas y la fecha de la hoja 1) y la columna
+  **Cambios desde el corte** indica:
+  - `NUEVO`: caso que no estaba en el reporte.
+  - `REABIERTO`: sigue en la auditoría aunque estaba Hecho, o volvió a aparecer; el Estado vuelve
+    a Pendiente y se anota en Observaciones (hojas 2 a 5).
+  - `REVISAR`: lo mismo en cupos, solicitudes y baja inscripción (no se cambia el Estado).
+  - `Resuelto` / `Ya no aparece en la auditoría: verificar y cerrar`: la fila se conserva.
 - Se arma con configuración regional en_US (fórmulas en inglés) y luego vuelve a la
   configuración de la cuenta.
 - Requiere autorizar permisos de Drive y UrlFetch la primera vez.
@@ -143,6 +154,10 @@ PE, CUPOS, SOLICITUDES, BAJA INSCRIPCIÓN y OTROS.
 
 El detalle de cada versión está en el encabezado de `CODE.gs`.
 
+- **v21.4**: reporte de cierre actualizable (menú 4 o `REPORTE_CIERRE_ACTUALIZAR = SI`): reescribe
+  el mismo archivo con la última ejecución, conserva lo completado por el equipo y marca en
+  "Cambios desde el corte" los casos NUEVO, REABIERTO (vuelve a Pendiente) y Ya no aparece /
+  Resuelto (la fila se conserva). Mensaje al estudiante para requisitos en curso en verano.
 - **v21.4**: NRC de referencia para CAF sin NRC utilizable (según PE y horario); hoja CAF (Comunicación Alumno Facultad) validada junto con SOLICITUDES
   ESPECIALES, con depuración del NRC contra el UG201; sección CAF en RESUMEN.
 - **v21.3**: REGLA del RA311 con número de orden delante del código ("2 ICA3240") se lee

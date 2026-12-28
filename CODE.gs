@@ -38,6 +38,13 @@
  *     NRC inexistente, NRC que no coincide con el nombre del curso, campos
  *     invertidos, duplicados (también contra SOLICITUDES ESPECIALES) y
  *     categoría "Otro"/"Error de Proyección" con motivo explícito.
+ *   - Reporte de cierre actualizable (menú 4, o automático con
+ *     REPORTE_CIERRE_ACTUALIZAR = SI): reescribe el reporte de
+ *     REPORTE_CIERRE_GENERADO con la última ejecución, conservando lo completado
+ *     por el equipo. Columna "Cambios desde el corte": NUEVO, REABIERTO (sigue en
+ *     la auditoría aunque estaba Hecho o había desaparecido: vuelve a Pendiente),
+ *     Ya no aparece / Resuelto (la fila se conserva). El menú 3 ahora también
+ *     registra su enlace en REPORTE_CIERRE_GENERADO.
  *   - Mensaje al estudiante también para REQUISITO_EN_VERANO y
  *     CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO (se eliminan igual): indica
  *     que, aunque cursa el requisito en verano, aún no lo ha aprobado.
@@ -371,7 +378,8 @@ DEFAULT_CFG[SH.CFG_GENERAL] = [
   ['REPORTE_CIERRE_CARPETA_ID', '', 'ID o enlace de la carpeta de Drive donde guardar el reporte. Vacío = la carpeta del archivo de auditoría.'],
   ['REPORTE_CIERRE_EXPORTAR_XLSX', 'SI', 'SI = además del Google Sheets, guardar una copia .xlsx en la misma carpeta.'],
   ['REPORTE_CIERRE_PRIMER_ANO', 'ING1102, ING1103, ING1105, ING1106, ING1107, ING1108, ING1400', 'Códigos de primer año: en BAJA INSCRIPCIÓN se informan sin acción (se completan con los novatos).'],
-  ['REPORTE_CIERRE_GENERADO', '', 'Lo completa el script con el enlace del reporte creado automáticamente. Borrar para que se cree otro en la próxima ejecución.'],
+  ['REPORTE_CIERRE_GENERADO', '', 'Lo completa el script con el enlace del reporte creado (automático o menú 3). Es el reporte que actualiza el menú 4. Borrar para que se cree otro en la próxima ejecución.'],
+  ['REPORTE_CIERRE_ACTUALIZAR', 'NO', 'SI = cada ejecución posterior al cierre actualiza el reporte de REPORTE_CIERRE_GENERADO (casos nuevos, reabiertos y resueltos), conservando lo completado por el equipo. NO = solo con el menú 4.'],
   ['SOL_TIPOS_IGNORADOS', 'SOBR', 'Tipos de reunión del UG201 que no se consideran al calcular topes'],
   ['HOJA_HORARIO', 'HORARIO', 'Hoja con el horario de la Facultad (incluye evaluaciones). Si existe, manda sobre el UG201 para calcular topes; las diferencias se informan en DISCREPANCIAS HORARIO'],
   ['SOL_TIPOS_TOPE', 'CLAS,AYUD,LABT', 'Tipos de reunión regulares que cuentan para topes (los demás, salvo evaluaciones, se ignoran)'],
@@ -505,6 +513,7 @@ function onOpen() {
     .addItem('1. Crear hojas necesarias', 'crearHojasNecesarias')
     .addItem('2. ▶ Ejecutar auditoría completa', 'ejecutarAuditoria')
     .addItem('3. Generar reporte de cierre (archivo nuevo)', 'generarReporteCierre')
+    .addItem('4. Actualizar reporte de cierre (mantiene lo completado)', 'actualizarReporteCierre')
     .addToUi();
 }
 
@@ -712,6 +721,7 @@ function readGeneralConfig_(ss) {
     reporteXlsx: yes('REPORTE_CIERRE_EXPORTAR_XLSX', 'SI'),
     reportePrimerAno: get('REPORTE_CIERRE_PRIMER_ANO', 'ING1102, ING1103, ING1105, ING1106, ING1107, ING1108, ING1400'),
     reporteGenerado: get('REPORTE_CIERRE_GENERADO', ''),
+    reporteActualizar: yes('REPORTE_CIERRE_ACTUALIZAR', 'NO'),
     hojasSoloEquivalencia: splitList_(get('HOJAS_SOLO_EQUIVALENCIA', '')),
     prefijosIngenieria: new Set(splitList_(get('PREFIJOS_INGENIERIA', 'ING,ICI,ICC,ICE,IOC,ICA,ICQ')).map(x => x.toUpperCase())),
     prefijoHomologacion: get('PREFIJO_HOMOLOGACION', 'HOMOLOGACION'),
@@ -6496,7 +6506,11 @@ function horarioResumenRows_(sol) {
        sobre ese archivo); el enlace queda en REPORTE_CIERRE_GENERADO y en RESUMEN.
        Para generarlo de nuevo, borrar REPORTE_CIERRE_GENERADO.
      - Manual: menú Auditoría > 3. Generar reporte de cierre (siempre crea un
-       archivo nuevo con los resultados de la última ejecución).
+       archivo nuevo con los resultados de la última ejecución y lo registra en
+       REPORTE_CIERRE_GENERADO).
+     - Actualización (v21.4): menú 4, o en cada ejecución si
+       REPORTE_CIERRE_ACTUALIZAR = SI. Reescribe el mismo archivo con la última
+       ejecución, conservando lo completado (rcFusionar_) y marcando los cambios.
 ========================= */
 const RC_ = {
   LEE: '0 LÉEME', PLAN: '1 PLAN DE ACCIÓN', DES: '2 DESINSCRIBIR', MOV: '3 CAMBIAR NRC', FLX: '4 FLEXIBILIDAD',
@@ -6522,11 +6536,44 @@ function generarReporteCierre() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const general = readGeneralConfig_(ss);
   const res = generarReporteCierre_(ss, general);
+  setGeneralParam_(ss, 'REPORTE_CIERRE_GENERADO', res.url);
   const msg = `Reporte creado: ${res.url}` + (res.xlsxUrl ? `\nCopia .xlsx: ${res.xlsxUrl}` : '') +
+    '\n(Queda registrado en REPORTE_CIERRE_GENERADO: es el que actualiza el menú 4.)' +
     (res.avisos.length ? `\n\nAvisos:\n• ${res.avisos.join('\n• ')}` : '');
   try { SpreadsheetApp.getUi().alert('Reporte de cierre', msg, SpreadsheetApp.getUi().ButtonSet.OK); }
   catch (e) { ss.toast(msg, 'Reporte de cierre', 15); }
   return res;
+}
+
+/**
+ * Menú 4: actualiza el reporte de REPORTE_CIERRE_GENERADO con la última ejecución
+ * de la auditoría, en el mismo archivo. Conserva lo completado por el equipo
+ * (columnas amarillas y la fecha de la hoja 1) y marca en "Cambios desde el corte"
+ * los casos nuevos, reabiertos y los que ya no aparecen.
+ */
+function actualizarReporteCierre() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const general = readGeneralConfig_(ss);
+  let msg;
+  if (!general.reporteGenerado) {
+    msg = 'No hay reporte que actualizar: REPORTE_CIERRE_GENERADO está vacío en CONFIG_GENERAL. ' +
+      'Generar uno con el menú 3 o pegar ahí el enlace del reporte existente.';
+  } else {
+    const res = actualizarReporteCierre_(ss, general);
+    msg = `Reporte actualizado: ${res.url}\n${res.resumen}` + (res.xlsxUrl ? `\nCopia .xlsx: ${res.xlsxUrl}` : '') +
+      (res.avisos.length ? `\n\nAvisos:\n• ${res.avisos.join('\n• ')}` : '');
+  }
+  try { SpreadsheetApp.getUi().alert('Reporte de cierre', msg, SpreadsheetApp.getUi().ButtonSet.OK); }
+  catch (e) { ss.toast(msg, 'Reporte de cierre', 15); }
+}
+
+function actualizarReporteCierre_(ss, general) {
+  const m = asText_(general.reporteGenerado).match(/\/d\/([\w-]+)/);
+  const id = m ? m[1] : asText_(general.reporteGenerado).trim();
+  let rep;
+  try { rep = SpreadsheetApp.openById(id); }
+  catch (e) { throw new Error(`No se pudo abrir el reporte de REPORTE_CIERRE_GENERADO (${e.message}).`); }
+  return generarReporteCierre_(ss, general, { existente: rep });
 }
 
 /** Llamado al final de ejecutarAuditoria. Devuelve una fila para RESUMEN o null. */
@@ -6536,7 +6583,15 @@ function reporteCierreAutomatico_(ss, ctx) {
   if (!g.fechaCierreDate) return ['Reporte de cierre', 'No se genera solo: completar FECHA_CIERRE_TOMA_RAMOS en CONFIG_GENERAL (o usar el menú 3).'];
   const cierre = dateKey_(g.fechaCierreDate);
   if (ctx.todayKey < cierre) return ['Reporte de cierre', `Se generará automáticamente desde el ${cierre} (FECHA_CIERRE_TOMA_RAMOS).`];
-  if (g.reporteGenerado) return ['Reporte de cierre', `Ya generado: ${g.reporteGenerado} (borrar REPORTE_CIERRE_GENERADO para generar otro).`];
+  if (g.reporteGenerado) {
+    if (!g.reporteActualizar) return ['Reporte de cierre', `Ya generado: ${g.reporteGenerado} (menú 4 para actualizarlo; borrar REPORTE_CIERRE_GENERADO para generar otro).`];
+    try {
+      const res = actualizarReporteCierre_(ss, g);
+      return ['Reporte de cierre', `Actualizado ahora: ${res.url} · ${res.resumen}` + (res.avisos.length ? ` · Avisos: ${res.avisos.join(' | ')}` : '')];
+    } catch (e) {
+      return ['Reporte de cierre', `ERROR al actualizar: ${e.message}. Reintentar con el menú 4.`];
+    }
+  }
   try {
     const res = generarReporteCierre_(ss, g);
     setGeneralParam_(ss, 'REPORTE_CIERRE_GENERADO', res.url);
@@ -6809,6 +6864,115 @@ function rcDatos_(ss, general) {
   return { des, mov, flx, men, cupA, cupB, cupC, sol, baj, capp, topes, alertas, k, avisos };
 }
 
+
+/* ---------- actualización: conservar lo completado y marcar cambios ---------- */
+const RC_ACT_ = 'Cambios desde el corte';
+
+/** Valores de todas las hojas del reporte existente (antes de limpiarlas). */
+function rcLeerPrevio_(out) {
+  const prev = {};
+  for (const sh of out.getSheets()) {
+    const lr = sh.getLastRow(), lc = sh.getLastColumn();
+    prev[sh.getName()] = lr && lc ? sh.getRange(1, 1, lr, lc).getValues() : [];
+  }
+  return prev;
+}
+
+/** Filas (como objetos por encabezado) del bloque cuyo encabezado coincide con cols. */
+function rcBloquePrevio_(data, cols) {
+  if (!data || !data.length) return [];
+  const base = cols.filter(c => c !== RC_ACT_);
+  for (let i = 0; i < data.length; i++) {
+    const row = data[i].map(v => asText_(v).trim());
+    if (!base.every((c, j) => row[j] === c)) continue;
+    const hdr = row;
+    const out = [];
+    for (let r = i + 1; r < data.length; r++) {
+      if (isRowEmpty_(data[r])) break;
+      const o = {};
+      hdr.forEach((h, j) => { if (h) o[h] = data[r][j]; });
+      out.push(o);
+    }
+    return out;
+  }
+  return [];
+}
+
+/** Limpia una hoja del reporte para volver a escribirla (contenido, formato, reglas, filtros). */
+function rcLimpiarHoja_(sh) {
+  const f = sh.getFilter(); if (f) f.remove();
+  sh.getBandings().forEach(b => b.remove());
+  sh.clearConditionalFormatRules();
+  const full = sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns());
+  full.breakApart(); full.clearDataValidations();
+  sh.clear();
+  sh.setFrozenRows(0);
+  sh.showColumns(1, sh.getMaxColumns());
+  sh.setRowHeights(1, sh.getMaxRows(), 21);
+}
+
+/**
+ * Fusiona las filas de la auditoría actual con las del reporte existente.
+ *   o.key      columnas que identifican la fila
+ *   o.inputs   columnas del equipo que se conservan
+ *   o.estado   columna de estado; o.cerrados = estados que significan "resuelto"
+ *   o.reabrir  { columna: valor } a reponer si un caso cerrado sigue apareciendo
+ *   o.obs      columna donde anotar la reapertura
+ *   o.num      columna de numeración correlativa
+ * Sin previas (reporte nuevo) solo completa la columna de cambios vacía.
+ */
+function rcFusionar_(cols, filas, previas, o, fecha, tot) {
+  const n = cols.length, iAct = cols.indexOf(RC_ACT_);
+  const col = c => cols.indexOf(c);
+  const kOf = x => o.key.map(c => cleanNrc_(x[c]) || asText_(x[c]).trim().toUpperCase()).join('|');
+  const cerrado = est => (o.cerrados || []).indexOf(asText_(est).trim()) !== -1;
+  const yaNo = act => /^(Ya no aparece|Resuelto)/.test(asText_(act));
+  const pad = arr => { const r = arr.slice(0, n); while (r.length < n) r.push(''); return r; };
+  if (!previas) return filas.map(pad);
+
+  const prev = new Map();
+  for (const p of previas) { const k = kOf(p); if (k.replace(/\|/g, '') && !prev.has(k)) prev.set(k, p); }
+  const out = [], usados = new Set();
+  for (const arr of filas) {
+    const r = pad(arr);
+    const x = {}; cols.forEach((c, j) => { x[c] = r[j]; });
+    const k = kOf(x), p = prev.get(k);
+    if (!p) { r[iAct] = `NUEVO (${fecha})`; tot.nuevos++; out.push(r); continue; }
+    usados.add(k);
+    for (const c of (o.inputs || [])) if (col(c) >= 0 && p[c] !== undefined && asText_(p[c]) !== '') r[col(c)] = p[c];
+    let act = asText_(p[RC_ACT_]);
+    const est = o.estado ? asText_(p[o.estado]).trim() : '';
+    let reab = '', motivo = '';
+    if (yaNo(act)) { reab = 'había dejado de aparecer'; motivo = 'volvió a aparecer en la auditoría'; }
+    else if (o.estado && cerrado(est)) { reab = `estaba "${est}"`; motivo = `sigue en la auditoría aunque estaba "${est}"`; }
+    if (reab) {
+      tot.reabiertos++;
+      if (o.reabrir) {
+        act = `REABIERTO (${fecha}): ${motivo}`;
+        for (const [c, v] of Object.entries(o.reabrir)) if (col(c) >= 0) r[col(c)] = v;
+        if (o.obs && col(o.obs) >= 0) r[col(o.obs)] = [asText_(r[col(o.obs)]).trim(), `Reabierto ${fecha} (${reab})`].filter(Boolean).join(' | ');
+      } else {
+        act = `REVISAR (${fecha}): ${motivo}`;
+      }
+    }
+    r[iAct] = act;
+    out.push(r);
+  }
+  // Filas del reporte que ya no están en la auditoría: se conservan
+  for (const [k, p] of prev.entries()) {
+    if (usados.has(k)) continue;
+    const r = cols.map(c => p[c] === undefined ? '' : p[c]);
+    if (!yaNo(p[RC_ACT_])) {
+      const est = o.estado ? asText_(p[o.estado]).trim() : '';
+      r[iAct] = cerrado(est) ? `Resuelto (${fecha})` : `Ya no aparece en la auditoría (${fecha}): verificar y cerrar`;
+      tot.yaNo++;
+    }
+    out.push(r);
+  }
+  if (o.num && col(o.num) >= 0) out.forEach((r, i) => { r[col(o.num)] = i + 1; });
+  return out;
+}
+
 /* ---------- escritura ---------- */
 function rcBlock_(sh, row, cols, rows, o) {
   o = o || {};
@@ -6880,13 +7044,19 @@ function rcPara_(sh, row, text, o) {
   sh.setRowHeight(row, o.height || Math.max(18, 16 * (Math.ceil(text.length / 160) + (text.match(/\n/g) || []).length)));
 }
 
-function generarReporteCierre_(ss, general) {
+function generarReporteCierre_(ss, general, opts) {
+  opts = opts || {};
   const D = rcDatos_(ss, general);
   const tz = Session.getScriptTimeZone();
   const ahora = new Date();
   const per = cleanCatalog_(general.periodoRevision) || cleanCatalog_(D.k.periodo);
+  const actualizar = !!opts.existente;
   const nombre = `Reporte de cierre toma de ramos ${per} - ${Utilities.formatDate(ahora, tz, 'yyyy-MM-dd HH.mm')}`;
-  const out = SpreadsheetApp.create(nombre);
+  const out = actualizar ? opts.existente : SpreadsheetApp.create(nombre);
+  const prev = actualizar ? rcLeerPrevio_(out) : null;
+  const fechaAct = Utilities.formatDate(ahora, tz, 'dd-MM');
+  const tot = { nuevos: 0, reabiertos: 0, yaNo: 0 };
+  const fus = (hoja, cols, filas, o) => rcFusionar_(cols, filas, prev ? rcBloquePrevio_(prev[hoja], cols) : null, o, fechaAct, tot);
   // Las fórmulas se escriben en inglés (IF, COUNTIF, SUBSTITUTE, separador ","). Google
   // Sheets las interpreta según la configuración regional de la planilla, así que se
   // crea en en_US y al final se vuelve a la configuración original: las fórmulas se
@@ -6894,13 +7064,18 @@ function generarReporteCierre_(ss, general) {
   const localeOriginal = out.getSpreadsheetLocale();
   if (localeOriginal !== 'en_US') out.setSpreadsheetLocale('en_US');
   const S = {};
-  const first = out.getSheets()[0]; first.setName(RC_.LEE); S.LEE = first;
-  for (const k of ['PLAN', 'DES', 'MOV', 'FLX', 'MEN', 'CUP', 'SOL', 'BAJ', 'OTR']) S[k] = out.insertSheet(RC_[k]);
+  if (actualizar) {
+    for (const k of Object.keys(RC_)) { S[k] = out.getSheetByName(RC_[k]) || out.insertSheet(RC_[k]); rcLimpiarHoja_(S[k]); }
+  } else {
+    const first = out.getSheets()[0]; first.setName(RC_.LEE); S.LEE = first;
+    for (const k of ['PLAN', 'DES', 'MOV', 'FLX', 'MEN', 'CUP', 'SOL', 'BAJ', 'OTR']) S[k] = out.insertSheet(RC_[k]);
+  }
   for (const sh of Object.values(S)) sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).setFontFamily('Arial').setFontSize(10);
   const q = name => `'${name}'`;
   const HR = 4;
-  const fechaTxt = general.fechaLimiteDate && dateKey_(general.fechaLimiteDate) >= dateKey_(ahora) ? general.fechaLimite
-    : (!general.fechaLimiteDate && general.fechaLimiteDefinida ? general.fechaLimite : '');
+  const c6Prev = prev && prev[RC_.PLAN] && prev[RC_.PLAN][5] ? asText_(prev[RC_.PLAN][5][2]).trim() : '';
+  const fechaTxt = c6Prev || (general.fechaLimiteDate && dateKey_(general.fechaLimiteDate) >= dateKey_(ahora) ? general.fechaLimite
+    : (!general.fechaLimiteDate && general.fechaLimiteDefinida ? general.fechaLimite : ''));
   const fechaVieja = general.fechaLimite;
   const FECHA = `${q(RC_.PLAN)}!$C$6`;
   const ESTS = RC_ESTADOS_;
@@ -6912,11 +7087,15 @@ function generarReporteCierre_(ss, general) {
     'El mensaje toma la fecha límite escrita en la hoja 1 (celda C6). Columnas amarillas = las completa el equipo.', 14);
   const desCols = ['N°', 'RUT', 'Nombre', 'Correo UANDES', 'Carrera', 'Plan', 'NRC a eliminar', 'Código', 'Asignatura', 'Motivo',
     'Detalle (qué le falta)', 'Requisitos faltantes', 'Cursando en verano', 'Detectado hace',
-    'Mensaje al estudiante (listo para copiar)', 'Mensaje original (no editar)', 'Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones'];
-  const bD = rcBlock_(sh, HR, desCols, D.des, {
-    widths: [5, 11, 26, 26, 8, 11, 9, 9, 30, 26, 50, 18, 26, 10, 60, 10, 14, 13, 11, 11, 28],
+    'Mensaje al estudiante (listo para copiar)', 'Mensaje original (no editar)', 'Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones', RC_ACT_];
+  D.des = fus(RC_.DES, desCols, D.des, { key: ['RUT', 'NRC a eliminar', 'Código'], num: 'N°',
     inputs: ['Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones'],
-    wrap: ['Asignatura', 'Motivo', 'Detalle (qué le falta)', 'Cursando en verano', 'Mensaje al estudiante (listo para copiar)', 'Nombre'],
+    estado: 'Estado eliminación', cerrados: ['Hecho', 'No aplica'], obs: 'Observaciones',
+    reabrir: { 'Estado eliminación': 'Pendiente', 'Mensaje enviado': 'No', 'Fecha': '' } });
+  const bD = rcBlock_(sh, HR, desCols, D.des, {
+    widths: [5, 11, 26, 26, 8, 11, 9, 9, 30, 26, 50, 18, 26, 10, 60, 10, 14, 13, 11, 11, 28, 30],
+    inputs: ['Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones'],
+    wrap: ['Asignatura', 'Motivo', 'Detalle (qué le falta)', 'Cursando en verano', 'Mensaje al estudiante (listo para copiar)', 'Nombre', RC_ACT_],
     valid: { 'Estado eliminación': ESTS, 'Mensaje enviado': ['Sí', 'No', 'No aplica'] }, status: ['Estado eliminación'],
     filter: true, freeze: true, height: 60 });
   if (D.des.length) {
@@ -6925,7 +7104,7 @@ function generarReporteCierre_(ss, general) {
     // Formato automático (no texto) para que la fórmula se calcule
     sh.getRange(bD.r0, bD.col('Mensaje al estudiante (listo para copiar)'), D.des.length, 1).setNumberFormat('0.###############').setFormulas(D.des.map((_, i) => {
       const r = bD.r0 + i;
-      return [`=IF(${co}${r}="","Sin mensaje automático (requisito en verano): confirmar texto con Secretaría Académica antes de avisar",` +
+      return [`=IF(${co}${r}="","Sin mensaje automático: confirmar texto con Secretaría Académica antes de avisar",` +
         `SUBSTITUTE(${co}${r},"${esc(fechaVieja)}",IF(${FECHA}="","[COMPLETAR FECHA EN HOJA 1, CELDA C6]",${FECHA})))`];
     })).setWrap(true);
     sh.hideColumns(bD.col('Mensaje original (no editar)'));
@@ -6937,9 +7116,11 @@ function generarReporteCierre_(ss, general) {
     'El alumno cumple los requisitos, pero se inscribió en el código de otro plan. Eliminar el NRC actual e inscribir el NRC correcto (mismo curso). ' +
     'Hacer DESPUÉS de las desinscripciones (hoja 2) y de abrir los cupos de la hoja 6, tabla A. Las filas con "Autorización por flexibilidad" requieren además el visto bueno de la hoja 4.', 13);
   const movCols = ['N°', 'RUT', 'Nombre', 'Carrera', 'Plan', 'Asignatura', 'Código inscrito', 'NRC actual (eliminar)', 'Código de su plan',
-    'NRC correcto (inscribir)', 'Cupo en NRC destino', 'También requiere', 'Detalle', 'Responsable', 'Estado', 'Fecha', 'Observaciones'];
-  const bM = rcBlock_(sh, HR, movCols, D.mov, { widths: [5, 11, 26, 8, 11, 30, 11, 12, 11, 12, 30, 22, 55, 14, 12, 11, 28],
-    inputs: ['Responsable', 'Estado', 'Fecha', 'Observaciones'], wrap: ['Asignatura', 'Detalle', 'Cupo en NRC destino', 'Nombre', 'También requiere'],
+    'NRC correcto (inscribir)', 'Cupo en NRC destino', 'También requiere', 'Detalle', 'Responsable', 'Estado', 'Fecha', 'Observaciones', RC_ACT_];
+  D.mov = fus(RC_.MOV, movCols, D.mov, { key: ['RUT', 'NRC actual (eliminar)'], num: 'N°', inputs: ['Responsable', 'Estado', 'Fecha', 'Observaciones'],
+    estado: 'Estado', cerrados: ['Hecho', 'No aplica'], obs: 'Observaciones', reabrir: { Estado: 'Pendiente', Fecha: '' } });
+  const bM = rcBlock_(sh, HR, movCols, D.mov, { widths: [5, 11, 26, 8, 11, 30, 11, 12, 11, 12, 30, 22, 55, 14, 12, 11, 28, 30],
+    inputs: ['Responsable', 'Estado', 'Fecha', 'Observaciones'], wrap: ['Asignatura', 'Detalle', 'Cupo en NRC destino', 'Nombre', 'También requiere', RC_ACT_],
     valid: { Estado: ESTS }, status: ['Estado'], filter: true, freeze: true, height: 45 });
 
   /* 4 FLEXIBILIDAD */
@@ -6948,9 +7129,12 @@ function generarReporteCierre_(ss, general) {
     'El alumno no cumple los requisitos de su plan, pero sí los de la lista flexible. Sigue inscrito si envía su carta por Banner (Comunicación Alumno Facultad) ' +
     'y la Facultad lo autoriza. Revisar la carta, registrar la decisión y, si no se autoriza, desinscribir. Si "Además cambiar a NRC" tiene valor, el cambio está en la hoja 3.', 12);
   const flxCols = ['N°', 'RUT', 'Nombre', 'Correo UANDES', 'Carrera', 'Plan', 'Asignatura', 'Código', 'NRC inscrito', 'Además cambiar a NRC',
-    'Por qué es flexibilidad', '¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones'];
-  const bF = rcBlock_(sh, HR, flxCols, D.flx, { widths: [5, 11, 26, 26, 8, 11, 30, 10, 10, 12, 70, 13, 16, 14, 12, 11, 28],
-    inputs: ['¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones'], wrap: ['Asignatura', 'Por qué es flexibilidad', 'Nombre'],
+    'Por qué es flexibilidad', '¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones', RC_ACT_];
+  D.flx = fus(RC_.FLX, flxCols, D.flx, { key: ['RUT', 'NRC inscrito'], num: 'N°',
+    inputs: ['¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones'],
+    estado: 'Estado', cerrados: ['Hecho', 'No aplica'], obs: 'Observaciones', reabrir: { Estado: 'Pendiente', Fecha: '' } });
+  const bF = rcBlock_(sh, HR, flxCols, D.flx, { widths: [5, 11, 26, 26, 8, 11, 30, 10, 10, 12, 70, 13, 16, 14, 12, 11, 28, 30],
+    inputs: ['¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones'], wrap: ['Asignatura', 'Por qué es flexibilidad', 'Nombre', RC_ACT_],
     valid: { '¿Tiene carta en Banner?': ['Sí', 'No'], 'Decisión': ['Autorizar', 'Desinscribir', 'Esperar carta'], Estado: ESTS },
     status: ['Estado'], filter: true, freeze: true, height: 60 });
 
@@ -6958,9 +7142,11 @@ function generarReporteCierre_(ss, general) {
   sh = S.MEN;
   rcTitleBlock_(sh, 'Cursos de otra mención o fuera del plan de estudios',
     'Casos que necesitan una decisión de la jefatura de carrera: aceptar el curso (como electivo u optativo) o desinscribirlo. Registrar la decisión antes de actuar.', 11);
-  const menCols = ['N°', 'Tipo', 'RUT', 'Nombre', 'Carrera', 'Plan', 'Mención', 'NRC', 'Código', 'Asignatura', 'Problema', 'Decisión', 'Responsable', 'Estado', 'Observaciones'];
-  const bN = rcBlock_(sh, HR, menCols, D.men, { widths: [5, 26, 11, 26, 8, 12, 9, 8, 10, 32, 60, 16, 14, 12, 28],
-    inputs: ['Decisión', 'Responsable', 'Estado', 'Observaciones'], wrap: ['Problema', 'Asignatura', 'Tipo', 'Nombre'],
+  const menCols = ['N°', 'Tipo', 'RUT', 'Nombre', 'Carrera', 'Plan', 'Mención', 'NRC', 'Código', 'Asignatura', 'Problema', 'Decisión', 'Responsable', 'Estado', 'Observaciones', RC_ACT_];
+  D.men = fus(RC_.MEN, menCols, D.men, { key: ['Tipo', 'RUT', 'NRC'], num: 'N°', inputs: ['Decisión', 'Responsable', 'Estado', 'Observaciones'],
+    estado: 'Estado', cerrados: ['Hecho', 'No aplica'], obs: 'Observaciones', reabrir: { Estado: 'Pendiente' } });
+  const bN = rcBlock_(sh, HR, menCols, D.men, { widths: [5, 26, 11, 26, 8, 12, 9, 8, 10, 32, 60, 16, 14, 12, 28, 30],
+    inputs: ['Decisión', 'Responsable', 'Estado', 'Observaciones'], wrap: ['Problema', 'Asignatura', 'Tipo', 'Nombre', RC_ACT_],
     valid: { 'Decisión': ['Aceptar', 'Desinscribir', 'Consultar jefatura'], Estado: ESTS }, status: ['Estado'], filter: true, freeze: true, height: 45 });
 
   /* 6 CUPOS */
@@ -6971,24 +7157,27 @@ function generarReporteCierre_(ss, general) {
   rcPara_(sh, row++, 'A. Cupos necesarios para ejecutar los cambios de NRC (hacer antes de la hoja 3)', { bold: true, size: 11, color: RC_COLOR_.navy, width: 12 });
   rcPara_(sh, row++, `Si se desinscribe primero, hay que abrir ${D.k.abrirB} cupo(s) en ${D.k.nrcAbrirB} NRC; en el resto las desinscripciones liberan el espacio.`, { width: 12 });
   const aCols = ['NRC destino', 'Código', 'Asignatura', 'Lista cruzada', 'Cupos hoy', 'Inscritos hoy', 'Llegan por cambio de NRC', 'Salen por desinscripción',
-    'Cupos a abrir (si se desinscribe primero)', 'Capacidad sala menor', 'Cómo hacerlo', 'Responsable', 'Estado', 'Observaciones'];
-  const bA = rcBlock_(sh, row, aCols, D.cupA, { widths: [11, 10, 26, 10, 9, 9, 11, 13, 14, 11, 45, 14, 12, 26],
-    inputs: ['Responsable', 'Estado', 'Observaciones'], wrap: ['Cómo hacerlo', 'Asignatura'], valid: { Estado: ESTS }, status: ['Estado'], zebra: false });
+    'Cupos a abrir (si se desinscribe primero)', 'Capacidad sala menor', 'Cómo hacerlo', 'Responsable', 'Estado', 'Observaciones', RC_ACT_];
+  D.cupA = fus(RC_.CUP, aCols, D.cupA, { key: ['NRC destino'], inputs: ['Responsable', 'Estado', 'Observaciones'], estado: 'Estado', cerrados: ['Hecho'] });
+  const bA = rcBlock_(sh, row, aCols, D.cupA, { widths: [11, 10, 26, 10, 9, 9, 11, 13, 14, 11, 45, 14, 12, 26, 30],
+    inputs: ['Responsable', 'Estado', 'Observaciones'], wrap: ['Cómo hacerlo', 'Asignatura', RC_ACT_], valid: { Estado: ESTS }, status: ['Estado'], zebra: false });
   row = bA.r1 + 3;
   rcPara_(sh, row++, 'B. Cursos que quedan sobre su capacidad al sumar las solicitudes de Sección Cerrada (decide la jefatura)', { bold: true, size: 11, color: RC_COLOR_.navy, width: 12 });
   rcPara_(sh, row++, '"Cupos que admite la sala" = capacidad de la sala más chica del curso menos los cupos actuales. Si es 0, hay que cambiar de sala, abrir otra sección o no aprobar.', { width: 12 });
   const bCols = ['NRC', 'Código', 'Asignatura', 'Cupos', 'Inscritos tras correcciones', 'Solicitudes válidas (Sección Cerrada)', 'Cupos faltantes', 'Alternativa',
-    'Sala menor', 'Capacidad sala', 'Cupos que admite la sala', 'Acción sugerida', 'Decisión', 'Responsable', 'Estado'];
-  const bB = rcBlock_(sh, row, bCols, D.cupB, { inputs: ['Decisión', 'Responsable', 'Estado'], wrap: ['Acción sugerida', 'Alternativa', 'Asignatura'],
+    'Sala menor', 'Capacidad sala', 'Cupos que admite la sala', 'Acción sugerida', 'Decisión', 'Responsable', 'Estado', RC_ACT_];
+  D.cupB = fus(RC_.CUP, bCols, D.cupB, { key: ['NRC'], inputs: ['Decisión', 'Responsable', 'Estado'], estado: 'Estado', cerrados: ['Hecho'] });
+  const bB = rcBlock_(sh, row, bCols, D.cupB, { inputs: ['Decisión', 'Responsable', 'Estado'], wrap: ['Acción sugerida', 'Alternativa', 'Asignatura', RC_ACT_],
     valid: { 'Decisión': ['Abrir cupos', 'Reubicar', 'Cambiar sala', 'Nueva sección', 'No aprobar'], Estado: ESTS }, status: ['Estado'], zebra: false, height: 45 });
   row = bB.r1 + 3;
   rcPara_(sh, row++, 'C. NRC sin cupos para todas las solicitudes válidas (Sección Cerrada, Créditos y Tope de horario)', { bold: true, size: 11, color: RC_COLOR_.navy, width: 12 });
   rcPara_(sh, row++, 'Incluye todas las categorías de solicitud. Ordenado por solicitudes sin cupo: los primeros son los candidatos a ampliar o abrir una nueva sección.', { width: 12 });
   const cCols = ['NRC', 'Código', 'Asignatura', 'Solicitudes válidas (todas las categorías)', 'Por categoría', 'Cupos libres tras correcciones', 'Solicitudes sin cupo',
-    'Alternativa del curso', 'Decisión', 'Responsable', 'Estado'];
-  const bC = rcBlock_(sh, row, cCols, D.cupC, { inputs: ['Decisión', 'Responsable', 'Estado'], wrap: ['Por categoría', 'Alternativa del curso', 'Asignatura'],
+    'Alternativa del curso', 'Decisión', 'Responsable', 'Estado', RC_ACT_];
+  D.cupC = fus(RC_.CUP, cCols, D.cupC, { key: ['NRC'], inputs: ['Decisión', 'Responsable', 'Estado'], estado: 'Estado', cerrados: ['Hecho'] });
+  const bC = rcBlock_(sh, row, cCols, D.cupC, { inputs: ['Decisión', 'Responsable', 'Estado'], wrap: ['Por categoría', 'Alternativa del curso', 'Asignatura', RC_ACT_],
     valid: { 'Decisión': ['Ampliar cupos', 'Nueva sección', 'Reubicar en alternativa', 'Priorizar y rechazar resto'], Estado: ESTS }, status: ['Estado'], zebra: false, height: 30 });
-  [11, 10, 26, 11, 30, 12, 11, 40, 12, 12, 12, 45, 18, 14, 12].forEach((w, j) => sh.setColumnWidth(j + 1, w * 7));
+  [11, 10, 26, 11, 30, 12, 11, 40, 12, 12, 12, 45, 18, 14, 30, 30].forEach((w, j) => sh.setColumnWidth(j + 1, w * 7));
   sh.setFrozenRows(2);
 
   /* 7 SOLICITUDES */
@@ -6999,11 +7188,13 @@ function generarReporteCierre_(ss, general) {
   const sCols = ['N°', 'Acción sugerida', 'RUT', 'Nombre', 'Carrera', 'Categoría', 'Asignatura', 'Código', 'NRC solicitado', 'NRC donde se autoriza',
     'Cupos tras correcciones', 'Resultado auditoría', 'Motivo de rechazo', 'Observaciones de la auditoría',
     'Créditos (inscritos → con la solicitud)', 'PGAG', 'Tipo de tope con su carga', 'Solicitudes del alumno', 'Detalle de sus solicitudes',
-    'Motivo del alumno', 'Responsable', 'Estado en Banner', 'Fecha', 'Comentario'];
-  const bS = rcBlock_(sh, HR, sCols, D.sol, { widths: [5, 30, 11, 26, 8, 15, 28, 10, 10, 11, 22, 14, 40, 40, 13, 7, 14, 22, 40, 45, 14, 14, 11, 28],
+    'Motivo del alumno', 'Responsable', 'Estado en Banner', 'Fecha', 'Comentario', RC_ACT_];
+  D.sol = fus(RC_.SOL, sCols, D.sol, { key: ['RUT', 'NRC solicitado', 'Categoría'], num: 'N°',
+    inputs: ['Responsable', 'Estado en Banner', 'Fecha', 'Comentario'], estado: 'Estado en Banner', cerrados: ['Aprobada', 'Rechazada'] });
+  const bS = rcBlock_(sh, HR, sCols, D.sol, { widths: [5, 30, 11, 26, 8, 15, 28, 10, 10, 11, 22, 14, 40, 40, 13, 7, 14, 22, 40, 45, 14, 14, 11, 28, 30],
     inputs: ['Responsable', 'Estado en Banner', 'Fecha', 'Comentario'],
     wrap: ['Acción sugerida', 'Asignatura', 'Motivo de rechazo', 'Observaciones de la auditoría', 'Motivo del alumno', 'Nombre', 'Cupos tras correcciones',
-      'Solicitudes del alumno', 'Detalle de sus solicitudes'],
+      'Solicitudes del alumno', 'Detalle de sus solicitudes', RC_ACT_],
     valid: { 'Estado en Banner': ['Pendiente', 'Aprobada', 'Rechazada', 'En espera'] }, status: ['Estado en Banner'], filter: true, freeze: true, height: 60 });
   if (D.sol.length) {
     const rg = sh.getRange(bS.r0, bS.col('Acción sugerida'), D.sol.length, 1);
@@ -7020,9 +7211,10 @@ function generarReporteCierre_(ss, general) {
     'Ordenados por urgencia. "Única sección del curso": decidir si se dicta. "Hay otra sección con cupos": evaluar fusión. ' +
     '"Primer año" (códigos de REPORTE_CIERRE_PRIMER_ANO) y "Sin cupos asignados": no requieren acción (ya marcados como No aplica).', 10);
   const jCols = ['Categoría', 'Curso (LC o NRC)', 'NRC', 'Código(s)', 'Asignatura', 'Cupos', 'Inscritos hoy', 'Inscritos con solicitudes válidas',
-    'Otras secciones con cupos', 'Acción sugerida', 'Decisión', 'Responsable', 'Estado'];
-  const bJ = rcBlock_(sh, HR, jCols, D.baj, { widths: [24, 14, 16, 18, 38, 8, 9, 12, 45, 40, 18, 14, 12],
-    inputs: ['Decisión', 'Responsable', 'Estado'], wrap: ['Asignatura', 'Acción sugerida', 'Otras secciones con cupos', 'Código(s)', 'NRC'],
+    'Otras secciones con cupos', 'Acción sugerida', 'Decisión', 'Responsable', 'Estado', RC_ACT_];
+  D.baj = fus(RC_.BAJ, jCols, D.baj, { key: ['Curso (LC o NRC)'], inputs: ['Decisión', 'Responsable', 'Estado'], estado: 'Estado', cerrados: ['Hecho'] });
+  const bJ = rcBlock_(sh, HR, jCols, D.baj, { widths: [24, 14, 16, 18, 38, 8, 9, 12, 45, 40, 18, 14, 12, 30],
+    inputs: ['Decisión', 'Responsable', 'Estado'], wrap: ['Asignatura', 'Acción sugerida', 'Otras secciones con cupos', 'Código(s)', 'NRC', RC_ACT_],
     valid: { 'Decisión': ['Se dicta', 'Fusionar', 'Cerrar', 'Consultar jefatura'], Estado: ESTS }, status: ['Estado'], filter: true, freeze: true, height: 30 });
 
   /* 9 OTROS */
@@ -7042,7 +7234,11 @@ function generarReporteCierre_(ss, general) {
   /* 1 PLAN DE ACCIÓN */
   sh = S.PLAN;
   rcTitleBlock_(sh, `Plan de acción · Toma de ramos ${per}`, null, 9);
-  rcPara_(sh, 2, `Corte: auditoría ejecutada el ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')}. Ejecutar los pasos en orden. El avance se calcula solo a partir de la columna Estado de cada hoja.`, { width: 9 });
+  const resumenAct = `${tot.nuevos} nuevo(s), ${tot.reabiertos} reabierto(s) o que siguen apareciendo, ${tot.yaNo} que ya no aparecen`;
+  const corteTxt = actualizar
+    ? `Actualizado el ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')} con la última ejecución de la auditoría: ${resumenAct} (columna "${RC_ACT_}" de cada hoja). Se conserva lo completado por el equipo.`
+    : `Corte: auditoría ejecutada el ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')}.`;
+  rcPara_(sh, 2, `${corteTxt} Ejecutar los pasos en orden. El avance se calcula solo a partir de la columna Estado de cada hoja.`, { width: 9 });
   sh.getRange('A4').setValue('DATO QUE FALTA SI LA CELDA C6 ESTÁ EN ROJO').setFontWeight('bold').setFontColor('#c00000');
   sh.getRange('A6:B6').merge().setValue('Fecha límite para solicitudes por canal alternativo').setFontWeight('bold').setWrap(true);
   sh.getRange('C6').setNumberFormat('@').setValue(fechaTxt).setBackground(RC_COLOR_.input).setFontWeight('bold')
@@ -7095,6 +7291,14 @@ function generarReporteCierre_(ss, general) {
     if (st[4]) { sh.getRange(r, 5).setFormula(st[4]); sh.getRange(r, 6).setFormula(`=IF(D${r}=0,0,E${r}/D${r})`); }
   });
   sh.getRange(rs + 1, 6, vals.length, 1).setNumberFormat('0%');
+  if (prev) {
+    // Responsable y observaciones de cada paso
+    const pasos = new Map(rcBloquePrevio_(prev[RC_.PLAN], stHdr).map(p => [asText_(p['Paso']).trim(), p]));
+    vals.forEach((v, i) => {
+      const p = pasos.get(v[0]);
+      if (p) sh.getRange(rs + 1 + i, 8, 1, 2).setValues([[asText_(p['Responsable']), asText_(p['Observaciones'])]]);
+    });
+  }
   sh.getRange(rs + 1, 8, vals.length, 2).setBackground(RC_COLOR_.inputCell);
   sh.getRange(rs + 1, 1, vals.length, 1).setHorizontalAlignment('center');
   sh.getRange(rs + 1, 4, vals.length, 3).setHorizontalAlignment('center');
@@ -7186,7 +7390,7 @@ function generarReporteCierre_(ss, general) {
   }
   row++;
   P(`Fuente: ${ss.getName()} (auditoría de toma de ramos, Apps Script, repositorio AUDITORIA-TOMA-DE-RAMOS), ejecución del ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')}. ` +
-    'Las cifras no se actualizan solas: si se vuelve a ejecutar la auditoría, los casos nuevos aparecen en ALUMNOS_SIN_REQUISITOS del archivo de auditoría.', { color: '#595959' });
+    `Para incorporar casos nuevos o reabiertos: ejecutar la auditoría y luego el menú Auditoría > 4. Actualizar reporte de cierre. Se conserva lo completado y la columna "${RC_ACT_}" indica NUEVO, REABIERTO (vuelve a Pendiente) o Ya no aparece / Resuelto (la fila se mantiene).`, { color: '#595959' });
 
   // Pestañas y orden
   S.LEE.setTabColor(RC_COLOR_.navy); S.PLAN.setTabColor('#c00000');
@@ -7199,12 +7403,16 @@ function generarReporteCierre_(ss, general) {
   // Carpeta y copia .xlsx
   const file = DriveApp.getFileById(out.getId());
   let folder = null;
-  try {
-    folder = general.reporteCarpetaId ? DriveApp.getFolderById(general.reporteCarpetaId)
-      : DriveApp.getFileById(ss.getId()).getParents().next();
-    file.moveTo(folder);
-  } catch (e) {
-    D.avisos.push(`No se pudo mover el reporte a la carpeta (${e.message}); quedó en Mi unidad.`);
+  if (actualizar) {
+    try { folder = file.getParents().next(); } catch (e) { folder = null; }
+  } else {
+    try {
+      folder = general.reporteCarpetaId ? DriveApp.getFolderById(general.reporteCarpetaId)
+        : DriveApp.getFileById(ss.getId()).getParents().next();
+      file.moveTo(folder);
+    } catch (e) {
+      D.avisos.push(`No se pudo mover el reporte a la carpeta (${e.message}); quedó en Mi unidad.`);
+    }
   }
   let xlsxUrl = '';
   if (general.reporteXlsx) {
@@ -7212,14 +7420,15 @@ function generarReporteCierre_(ss, general) {
       const resp = UrlFetchApp.fetch(`https://docs.google.com/spreadsheets/d/${out.getId()}/export?format=xlsx`,
         { headers: { Authorization: `Bearer ${ScriptApp.getOAuthToken()}` }, muteHttpExceptions: true });
       if (resp.getResponseCode() !== 200) throw new Error(`HTTP ${resp.getResponseCode()}`);
-      const blob = resp.getBlob().setName(`${nombre}.xlsx`);
+      const blob = resp.getBlob().setName(actualizar ? `${out.getName()} (actualizado ${Utilities.formatDate(ahora, tz, 'yyyy-MM-dd HH.mm')}).xlsx` : `${nombre}.xlsx`);
       const x = folder ? folder.createFile(blob) : DriveApp.createFile(blob);
       xlsxUrl = x.getUrl();
     } catch (e) {
       D.avisos.push(`No se pudo crear la copia .xlsx (${e.message}); se puede descargar desde Archivo > Descargar.`);
     }
   }
-  return { url: out.getUrl(), id: out.getId(), xlsxUrl, avisos: D.avisos };
+  return { url: out.getUrl(), id: out.getId(), xlsxUrl, avisos: D.avisos,
+    resumen: actualizar ? `Cambios: ${resumenAct}.` : '' };
 }
 
 /* =========================
