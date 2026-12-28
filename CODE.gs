@@ -38,6 +38,9 @@
  *     NRC inexistente, NRC que no coincide con el nombre del curso, campos
  *     invertidos, duplicados (también contra SOLICITUDES ESPECIALES) y
  *     categoría "Otro"/"Error de Proyección" con motivo explícito.
+ *   - Mensaje al estudiante también para REQUISITO_EN_VERANO y
+ *     CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO (se eliminan igual): indica
+ *     que, aunque cursa el requisito en verano, aún no lo ha aprobado.
  *   - CAF sin NRC utilizable con la asignatura reconocible (código o nombre):
  *     se asigna un NRC de referencia según el PE del alumno y compatible con
  *     su horario (sin tope; si no, solo topes permitidos; con cupos primero),
@@ -458,7 +461,10 @@ const CODIGO_INCORRECTO_FACTIBLE_ = new Set([
   'CODIGO_PLAN_INCORRECTO_CUMPLE_POR_FLEXIBILIDAD',
   'CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO'
 ]);
-const ISSUES_WITH_MESSAGE = new Set(['REQUISITOS_FALTANTES', 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS']);
+const ISSUES_WITH_MESSAGE = new Set(['REQUISITOS_FALTANTES', 'CODIGO_PLAN_INCORRECTO_Y_FALTAN_REQUISITOS',
+  'REQUISITO_EN_VERANO', 'CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO']);
+/* Requisito que se está cursando en verano: se elimina igual, con un mensaje que lo explica */
+const ISSUES_VERANO_ = new Set(['REQUISITO_EN_VERANO', 'CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO']);
 
 /* =========================
    ENCABEZADOS DE SALIDA
@@ -1746,6 +1752,7 @@ function analyze_(ctx) {
           reqAlumno: reqRaw, reqAlterno: flexRes ? flexRes.reqRaw : '',
           detalle: `${detalleBase} Para ${expected} le falta(n) requisito(s) que está cursando en verano (${ev.detalle}): ` +
             'corregir al código de su plan; válido si aprueba el verano.',
+          detalleReq: ev.detalle,
           infoVerano,
           faltantes: extractMissingCodes_(ev.missingByAlt).join(', '),
           notas: ev.equivalenceNotes.join(' | ')
@@ -2085,7 +2092,12 @@ function buildStudentMissingPrereqsMessage_(c, general) {
   const enrolledCode = c.codigo || '(sin código informado)';
   const enrolledNrc = c.nrc || '(sin NRC informado)';
   const reqMain = c.reqAlumno || '(sin detalle de requisitos en catálogo)';
-  const why = buildNaturalMissingPrereqsExplanation_(c.detalle);
+  const verano = ISSUES_VERANO_.has(c.issue);
+  const opts = { verano, cursos: 0 };
+  const why = buildNaturalMissingPrereqsExplanation_(c.detalleReq || c.detalle, opts);
+  const veranoTxt = !verano ? '' : (opts.cursos > 1
+    ? ' Si bien usted se encuentra cursando estas asignaturas en el período de verano, aún no han sido aprobadas, por lo que no cumple con los requisitos al día de hoy.'
+    : ' Si bien usted se encuentra cursando la asignatura en el período de verano, esta misma aún no ha sido aprobada, por lo que no cumple con el requisito al día de hoy.');
 
   return [
     'Estimado/a estudiante:',
@@ -2098,7 +2110,7 @@ function buildStudentMissingPrereqsMessage_(c, general) {
     `• NRC inscrito: ${enrolledNrc}`,
     `• Requisitos: ${ensureFinalPeriod_(reqMain)}`,
     '',
-    `La revisión determinó que estos requisitos no se encuentran cumplidos, ya que ${why}.`,
+    `La revisión determinó que estos requisitos no se encuentran cumplidos, ya que ${why}.${veranoTxt}`,
     '',
     `Por lo anterior, la asignatura ${enrolledTitle} (${enrolledCode}) ha sido eliminada de su toma de ramos.`,
     '',
@@ -2114,7 +2126,8 @@ function ensureFinalPeriod_(value) {
   return /[.!?]$/.test(s) ? s : `${s}.`;
 }
 
-function buildNaturalMissingPrereqsExplanation_(detailRaw) {
+function buildNaturalMissingPrereqsExplanation_(detailRaw, opts) {
+  opts = opts || {};
   let detail = asText_(detailRaw).trim();
   if (!detail) return 'no fue posible acreditar el cumplimiento de los requisitos académicos exigidos';
 
@@ -2127,6 +2140,7 @@ function buildNaturalMissingPrereqsExplanation_(detailRaw) {
   if (planAlumnoMatch) detail = planAlumnoMatch[1].trim();
 
   const reasons = [];
+  const veranoCursos = [];   // modo verano: asignaturas que se están cursando y falta aprobar
 
   const sctMatch = detail.match(/SCT:\s*requiere\s*[≥>=]*\s*(\d+(?:[.,]\d+)?)\s*,\s*tiene\s*(\d+(?:[.,]\d+)?)/i);
   if (sctMatch) {
@@ -2141,7 +2155,10 @@ function buildNaturalMissingPrereqsExplanation_(detailRaw) {
     const reason = asText_(match[3]).trim().toUpperCase();
     if (!title) title = 'la asignatura requerida';
 
-    if (reason.indexOf('NO INSCRITO CONCURRENTE') !== -1) {
+    if (opts.verano && (reason.indexOf('NO INSCRITO CONCURRENTE') !== -1 || reason.indexOf('DEBE') !== -1)) {
+      // Requisito en curso en verano: lo que falta es aprobarlo (el texto que sigue lo explica)
+      veranoCursos.push(`${title} [${codes}]`);
+    } else if (reason.indexOf('NO INSCRITO CONCURRENTE') !== -1) {
       reasons.push(`usted no ha aprobado ni se encuentra inscrito/a concurrentemente en la asignatura ${title} [${codes}]`);
     } else if (reason.indexOf('DEBE') !== -1) {
       reasons.push(`usted no ha aprobado la asignatura ${title} [${codes}]`);
@@ -2149,6 +2166,9 @@ function buildNaturalMissingPrereqsExplanation_(detailRaw) {
       reasons.push(`no fue posible acreditar el requisito ${title}`);
     }
   }
+
+  const vc = unique_(veranoCursos);
+  if (vc.length) { reasons.unshift(`usted no ha aprobado ${joinSpanishList_(vc)}`); opts.cursos = vc.length; }
 
   const unmappedPattern = /No mapeado:\s*"([^"]+)"/gi;
   while ((match = unmappedPattern.exec(detail)) !== null) {
