@@ -45,6 +45,11 @@
  *     la auditoría aunque estaba Hecho o había desaparecido: vuelve a Pendiente),
  *     Ya no aparece / Resuelto (la fila se conserva). El menú 3 ahora también
  *     registra su enlace en REPORTE_CIERRE_GENERADO.
+ *   - Verificación de ejecución al actualizar: las filas marcadas como hechas
+ *     (desinscribir, cambiar NRC, flexibilidad/mención según decisión,
+ *     solicitudes aprobadas) se contrastan con el UG307 cargado. Columna
+ *     "Verificación en UG307": OK, SIN EL CURSO, EN AMBOS NRC, SIGUE EN EL NRC
+ *     ANTIGUO, EN OTRA SECCIÓN, etc. Un error devuelve el Estado a Pendiente.
  *   - Mensaje al estudiante también para REQUISITO_EN_VERANO y
  *     CODIGO_PLAN_INCORRECTO_REQUISITO_EN_VERANO (se eliminan igual): indica
  *     que, aunque cursa el requisito en verano, aún no lo ha aprobado.
@@ -6867,6 +6872,8 @@ function rcDatos_(ss, general) {
 
 /* ---------- actualización: conservar lo completado y marcar cambios ---------- */
 const RC_ACT_ = 'Cambios desde el corte';
+const RC_VER_ = 'Verificación en UG307';
+const RC_COLS_NUEVAS_ = new Set([RC_ACT_, RC_VER_]);   // pueden faltar en reportes antiguos
 
 /** Valores de todas las hojas del reporte existente (antes de limpiarlas). */
 function rcLeerPrevio_(out) {
@@ -6881,7 +6888,7 @@ function rcLeerPrevio_(out) {
 /** Filas (como objetos por encabezado) del bloque cuyo encabezado coincide con cols. */
 function rcBloquePrevio_(data, cols) {
   if (!data || !data.length) return [];
-  const base = cols.filter(c => c !== RC_ACT_);
+  const base = cols.filter(c => !RC_COLS_NUEVAS_.has(c));
   for (let i = 0; i < data.length; i++) {
     const row = data[i].map(v => asText_(v).trim());
     if (!base.every((c, j) => row[j] === c)) continue;
@@ -6940,6 +6947,7 @@ function rcFusionar_(cols, filas, previas, o, fecha, tot) {
     if (!p) { r[iAct] = `NUEVO (${fecha})`; tot.nuevos++; out.push(r); continue; }
     usados.add(k);
     for (const c of (o.inputs || [])) if (col(c) >= 0 && p[c] !== undefined && asText_(p[c]) !== '') r[col(c)] = p[c];
+    if (col(RC_VER_) >= 0 && p[RC_VER_] !== undefined) r[col(RC_VER_)] = p[RC_VER_];   // última verificación
     let act = asText_(p[RC_ACT_]);
     const est = o.estado ? asText_(p[o.estado]).trim() : '';
     let reab = '', motivo = '';
@@ -6971,6 +6979,118 @@ function rcFusionar_(cols, filas, previas, o, fecha, tot) {
   }
   if (o.num && col(o.num) >= 0) out.forEach((r, i) => { r[col(o.num)] = i + 1; });
   return out;
+}
+
+
+/** Inscripciones actuales del período (UG307): RUT -> Map(NRC -> código). */
+function rcInscritos_(ss, period) {
+  let sh = null;
+  for (const n of REPORTS.UG307.names) { const x = ss.getSheetByName(n); if (x && x.getLastRow() > 1) { sh = x; break; } }
+  if (!sh) {
+    const l = findReportSheets_(ss).filter(c => c.code === 'UG307').sort((a, b) => b.ts - a.ts);
+    if (l.length) sh = l[0].sheet;
+  }
+  if (!sh) return null;
+  const data = normalizeRamos_(readReportTable_(sh, REPORTS.UG307.key));
+  const byRut = new Map();
+  for (const r of data.slice(1)) {
+    const per = cleanCatalog_(r[5]);
+    if (period && per && per !== period) continue;
+    const rut = cleanRut_(r[0]), nrc = cleanNrc_(r[4]);
+    if (!rut || !nrc) continue;
+    if (!byRut.has(rut)) byRut.set(rut, new Map());
+    byRut.get(rut).set(nrc, cleanCode_(r[1]));
+  }
+  return { byRut, hoja: sh.getName(), ts: reportTimestamp_(sh) };
+}
+
+/**
+ * Verifica contra el UG307 actual las filas que el equipo marcó como hechas
+ * (o con decisión ejecutada) y deja el resultado en "Verificación en UG307".
+ * Un error de ejecución devuelve el Estado a Pendiente (salvo en solicitudes)
+ * y se anota en Observaciones.
+ */
+function rcVerificar_(tipo, cols, rows, ins, fecha, tot) {
+  const iV = cols.indexOf(RC_VER_);
+  if (!ins || iV < 0) return rows;
+  const ci = n => cols.indexOf(n);
+  const fmt = arr => arr.map(([n, c]) => `${n} ${c}`).join(', ');
+  for (const r of rows) {
+    const g = n => ci(n) >= 0 ? asText_(r[ci(n)]).trim() : '';
+    const insc = ins.byRut.get(cleanRut_(g('RUT'))) || new Map();
+    const tiene = n => !!n && insc.has(cleanNrc_(n));
+    const otras = (cod, excl) => Array.from(insc.entries()).filter(([n, c]) => cod && c === cleanCode_(cod) && excl.indexOf(n) === -1);
+    const sinNada = insc.size ? '' : ' (no tiene ninguna inscripción en el UG307)';
+    let res = '', error = false;
+
+    if (tipo === 'DES') {
+      if (g('Estado eliminación') !== 'Hecho') { r[iV] = rcVerPrevio_(r[iV]); continue; }
+      const n = g('NRC a eliminar');
+      if (tiene(n)) { res = `SIGUE INSCRITO en el NRC ${n}: no se eliminó`; error = true; }
+      else res = 'OK: ya no está en el NRC';
+    } else if (tipo === 'MOV') {
+      if (g('Estado') !== 'Hecho') { r[iV] = rcVerPrevio_(r[iV]); continue; }
+      const viejo = g('NRC actual (eliminar)'), nuevo = g('NRC correcto (inscribir)');
+      const enViejo = tiene(viejo), enNuevo = tiene(nuevo);
+      const otraPlan = otras(g('Código de su plan'), [cleanNrc_(nuevo)]);
+      const otraVieja = otras(g('Código inscrito'), [cleanNrc_(viejo)]);
+      if (enNuevo && !enViejo) res = `OK: está en el NRC ${nuevo} y ya no en el ${viejo}`;
+      else if (enNuevo && enViejo) { res = `EN AMBOS NRC: falta eliminar el NRC ${viejo}`; error = true; }
+      else if (enViejo) { res = `SIGUE EN EL NRC ANTIGUO ${viejo}: no se inscribió el NRC ${nuevo || 'correcto'}`; error = true; }
+      else if (otraPlan.length) res = `EN OTRA SECCIÓN del código de su plan (${fmt(otraPlan)}), no en el NRC ${nuevo}: revisar el cupo que ocupa`;
+      else if (otraVieja.length) { res = `EN OTRA SECCIÓN DEL CÓDIGO DE OTRO PLAN (${fmt(otraVieja)}): no se cambió al código de su plan`; error = true; }
+      else { res = `SIN EL CURSO: no está en el NRC ${viejo} ni en el ${nuevo || 'correcto'}${sinNada}. Inscribir el NRC ${nuevo || 'correcto'}`; error = true; }
+    } else if (tipo === 'FLX' || tipo === 'MEN') {
+      if (g('Estado') !== 'Hecho') { r[iV] = rcVerPrevio_(r[iV]); continue; }
+      const dec = g('Decisión');
+      const n = tipo === 'FLX' ? g('NRC inscrito') : g('NRC');
+      const dest = tipo === 'FLX' ? g('Además cambiar a NRC') : '';
+      const esperado = dest || n;
+      if (dec === 'Desinscribir') {
+        if (tiene(n) || tiene(dest)) { res = `SIGUE INSCRITO (NRC ${tiene(n) ? n : dest}) aunque se decidió desinscribir`; error = true; }
+        else res = 'OK: desinscrito';
+      } else if (dec === 'Autorizar' || dec === 'Aceptar') {
+        if (tiene(esperado)) res = `OK: inscrito en el NRC ${esperado}`;
+        else if (dest && tiene(n)) { res = `SIGUE EN EL NRC ${n}: falta el cambio al NRC ${dest}`; error = true; }
+        else { res = `NO ESTÁ INSCRITO en el NRC ${esperado} aunque se decidió mantenerlo${sinNada}: revisar si se eliminó por error`; error = true; }
+      } else { r[iV] = rcVerPrevio_(r[iV]); continue; }
+    } else if (tipo === 'SOL') {
+      if (g('Estado en Banner') !== 'Aprobada') { r[iV] = rcVerPrevio_(r[iV]); continue; }
+      const n = g('NRC donde se autoriza') || g('NRC solicitado');
+      const otra = otras(g('Código'), [cleanNrc_(n)]);
+      if (tiene(n)) res = `OK: inscrito en el NRC ${n}`;
+      else if (otra.length) res = `EN OTRA SECCIÓN (${fmt(otra)}), no en el NRC ${n}: revisar el cupo que ocupa`;
+      else { res = `NO INSCRITO en el NRC ${n} aunque la solicitud se aprobó${sinNada}`; error = true; }
+    }
+
+    r[iV] = res;
+    if (!error) continue;
+    tot.errores++;
+    const estCol = { DES: 'Estado eliminación', MOV: 'Estado', FLX: 'Estado', MEN: 'Estado' }[tipo];
+    if (estCol && ci(estCol) >= 0) r[ci(estCol)] = 'Pendiente';
+    if (tipo === 'DES' && ci('Fecha') >= 0) r[ci('Fecha')] = '';
+    const obsCol = tipo === 'SOL' ? 'Comentario' : 'Observaciones';
+    if (ci(obsCol) >= 0) r[ci(obsCol)] = [asText_(r[ci(obsCol)]).trim(), `Error de ejecución detectado ${fecha}`].filter(Boolean).join(' | ');
+  }
+  return rows;
+}
+
+/** Sin verificar ahora: se mantiene el último error (hasta que se marque de nuevo como hecho); un OK anterior se borra. */
+function rcVerPrevio_(v) {
+  const t = asText_(v).trim();
+  return !t || /^OK/.test(t) ? '' : t;
+}
+
+/** Colores de la columna de verificación. */
+function rcVerColores_(sh, blk, n) {
+  if (!n) return;
+  const rg = sh.getRange(blk.r0, blk.col(RC_VER_), n, 1);
+  const rules = sh.getConditionalFormatRules();
+  const f = (txt, c) => SpreadsheetApp.newConditionalFormatRule().whenTextStartsWith(txt).setBackground(c).setRanges([rg]).build();
+  rules.push(f('OK', RC_COLOR_.hecho), f('EN OTRA SECCIÓN del código de su plan', RC_COLOR_.curso), f('EN OTRA SECCIÓN (', RC_COLOR_.curso),
+    f('SIN EL CURSO', RC_COLOR_.alarm), f('EN AMBOS', RC_COLOR_.red), f('SIGUE', RC_COLOR_.red), f('NO ESTÁ', RC_COLOR_.alarm),
+    f('NO INSCRITO', RC_COLOR_.red), f('EN OTRA SECCIÓN DEL CÓDIGO DE OTRO PLAN', RC_COLOR_.red));
+  sh.setConditionalFormatRules(rules);
 }
 
 /* ---------- escritura ---------- */
@@ -7055,7 +7175,10 @@ function generarReporteCierre_(ss, general, opts) {
   const out = actualizar ? opts.existente : SpreadsheetApp.create(nombre);
   const prev = actualizar ? rcLeerPrevio_(out) : null;
   const fechaAct = Utilities.formatDate(ahora, tz, 'dd-MM');
-  const tot = { nuevos: 0, reabiertos: 0, yaNo: 0 };
+  const tot = { nuevos: 0, reabiertos: 0, yaNo: 0, errores: 0 };
+  const insAct = actualizar ? rcInscritos_(ss, per) : null;
+  if (actualizar && !insAct) D.avisos.push('Sin UG307: no se verificó la ejecución de los casos marcados como hechos.');
+  const verif = (tipo, cols, rows) => rcVerificar_(tipo, cols, rows, insAct, fechaAct, tot);
   const fus = (hoja, cols, filas, o) => rcFusionar_(cols, filas, prev ? rcBloquePrevio_(prev[hoja], cols) : null, o, fechaAct, tot);
   // Las fórmulas se escriben en inglés (IF, COUNTIF, SUBSTITUTE, separador ","). Google
   // Sheets las interpreta según la configuración regional de la planilla, así que se
@@ -7087,15 +7210,16 @@ function generarReporteCierre_(ss, general, opts) {
     'El mensaje toma la fecha límite escrita en la hoja 1 (celda C6). Columnas amarillas = las completa el equipo.', 14);
   const desCols = ['N°', 'RUT', 'Nombre', 'Correo UANDES', 'Carrera', 'Plan', 'NRC a eliminar', 'Código', 'Asignatura', 'Motivo',
     'Detalle (qué le falta)', 'Requisitos faltantes', 'Cursando en verano', 'Detectado hace',
-    'Mensaje al estudiante (listo para copiar)', 'Mensaje original (no editar)', 'Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones', RC_ACT_];
+    'Mensaje al estudiante (listo para copiar)', 'Mensaje original (no editar)', 'Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones', RC_ACT_, RC_VER_];
   D.des = fus(RC_.DES, desCols, D.des, { key: ['RUT', 'NRC a eliminar', 'Código'], num: 'N°',
     inputs: ['Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones'],
     estado: 'Estado eliminación', cerrados: ['Hecho', 'No aplica'], obs: 'Observaciones',
     reabrir: { 'Estado eliminación': 'Pendiente', 'Mensaje enviado': 'No', 'Fecha': '' } });
+  D.des = verif('DES', desCols, D.des);
   const bD = rcBlock_(sh, HR, desCols, D.des, {
-    widths: [5, 11, 26, 26, 8, 11, 9, 9, 30, 26, 50, 18, 26, 10, 60, 10, 14, 13, 11, 11, 28, 30],
+    widths: [5, 11, 26, 26, 8, 11, 9, 9, 30, 26, 50, 18, 26, 10, 60, 10, 14, 13, 11, 11, 28, 30, 40],
     inputs: ['Responsable', 'Estado eliminación', 'Mensaje enviado', 'Fecha', 'Observaciones'],
-    wrap: ['Asignatura', 'Motivo', 'Detalle (qué le falta)', 'Cursando en verano', 'Mensaje al estudiante (listo para copiar)', 'Nombre', RC_ACT_],
+    wrap: ['Asignatura', 'Motivo', 'Detalle (qué le falta)', 'Cursando en verano', 'Mensaje al estudiante (listo para copiar)', 'Nombre', RC_ACT_, RC_VER_],
     valid: { 'Estado eliminación': ESTS, 'Mensaje enviado': ['Sí', 'No', 'No aplica'] }, status: ['Estado eliminación'],
     filter: true, freeze: true, height: 60 });
   if (D.des.length) {
@@ -7110,18 +7234,23 @@ function generarReporteCierre_(ss, general, opts) {
     sh.hideColumns(bD.col('Mensaje original (no editar)'));
   }
 
+  rcVerColores_(S.DES, bD, D.des.length);
+
   /* 3 CAMBIAR NRC */
   sh = S.MOV;
   rcTitleBlock_(sh, 'Cambiar al NRC correcto según su plan de estudios',
     'El alumno cumple los requisitos, pero se inscribió en el código de otro plan. Eliminar el NRC actual e inscribir el NRC correcto (mismo curso). ' +
     'Hacer DESPUÉS de las desinscripciones (hoja 2) y de abrir los cupos de la hoja 6, tabla A. Las filas con "Autorización por flexibilidad" requieren además el visto bueno de la hoja 4.', 13);
   const movCols = ['N°', 'RUT', 'Nombre', 'Carrera', 'Plan', 'Asignatura', 'Código inscrito', 'NRC actual (eliminar)', 'Código de su plan',
-    'NRC correcto (inscribir)', 'Cupo en NRC destino', 'También requiere', 'Detalle', 'Responsable', 'Estado', 'Fecha', 'Observaciones', RC_ACT_];
+    'NRC correcto (inscribir)', 'Cupo en NRC destino', 'También requiere', 'Detalle', 'Responsable', 'Estado', 'Fecha', 'Observaciones', RC_ACT_, RC_VER_];
   D.mov = fus(RC_.MOV, movCols, D.mov, { key: ['RUT', 'NRC actual (eliminar)'], num: 'N°', inputs: ['Responsable', 'Estado', 'Fecha', 'Observaciones'],
     estado: 'Estado', cerrados: ['Hecho', 'No aplica'], obs: 'Observaciones', reabrir: { Estado: 'Pendiente', Fecha: '' } });
-  const bM = rcBlock_(sh, HR, movCols, D.mov, { widths: [5, 11, 26, 8, 11, 30, 11, 12, 11, 12, 30, 22, 55, 14, 12, 11, 28, 30],
-    inputs: ['Responsable', 'Estado', 'Fecha', 'Observaciones'], wrap: ['Asignatura', 'Detalle', 'Cupo en NRC destino', 'Nombre', 'También requiere', RC_ACT_],
+  D.mov = verif('MOV', movCols, D.mov);
+  const bM = rcBlock_(sh, HR, movCols, D.mov, { widths: [5, 11, 26, 8, 11, 30, 11, 12, 11, 12, 30, 22, 55, 14, 12, 11, 28, 30, 45],
+    inputs: ['Responsable', 'Estado', 'Fecha', 'Observaciones'], wrap: ['Asignatura', 'Detalle', 'Cupo en NRC destino', 'Nombre', 'También requiere', RC_ACT_, RC_VER_],
     valid: { Estado: ESTS }, status: ['Estado'], filter: true, freeze: true, height: 45 });
+
+  rcVerColores_(S.MOV, bM, D.mov.length);
 
   /* 4 FLEXIBILIDAD */
   sh = S.FLX;
@@ -7129,25 +7258,31 @@ function generarReporteCierre_(ss, general, opts) {
     'El alumno no cumple los requisitos de su plan, pero sí los de la lista flexible. Sigue inscrito si envía su carta por Banner (Comunicación Alumno Facultad) ' +
     'y la Facultad lo autoriza. Revisar la carta, registrar la decisión y, si no se autoriza, desinscribir. Si "Además cambiar a NRC" tiene valor, el cambio está en la hoja 3.', 12);
   const flxCols = ['N°', 'RUT', 'Nombre', 'Correo UANDES', 'Carrera', 'Plan', 'Asignatura', 'Código', 'NRC inscrito', 'Además cambiar a NRC',
-    'Por qué es flexibilidad', '¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones', RC_ACT_];
+    'Por qué es flexibilidad', '¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones', RC_ACT_, RC_VER_];
   D.flx = fus(RC_.FLX, flxCols, D.flx, { key: ['RUT', 'NRC inscrito'], num: 'N°',
     inputs: ['¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones'],
     estado: 'Estado', cerrados: ['Hecho', 'No aplica'], obs: 'Observaciones', reabrir: { Estado: 'Pendiente', Fecha: '' } });
-  const bF = rcBlock_(sh, HR, flxCols, D.flx, { widths: [5, 11, 26, 26, 8, 11, 30, 10, 10, 12, 70, 13, 16, 14, 12, 11, 28, 30],
-    inputs: ['¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones'], wrap: ['Asignatura', 'Por qué es flexibilidad', 'Nombre', RC_ACT_],
+  D.flx = verif('FLX', flxCols, D.flx);
+  const bF = rcBlock_(sh, HR, flxCols, D.flx, { widths: [5, 11, 26, 26, 8, 11, 30, 10, 10, 12, 70, 13, 16, 14, 12, 11, 28, 30, 40],
+    inputs: ['¿Tiene carta en Banner?', 'Decisión', 'Responsable', 'Estado', 'Fecha', 'Observaciones'], wrap: ['Asignatura', 'Por qué es flexibilidad', 'Nombre', RC_ACT_, RC_VER_],
     valid: { '¿Tiene carta en Banner?': ['Sí', 'No'], 'Decisión': ['Autorizar', 'Desinscribir', 'Esperar carta'], Estado: ESTS },
     status: ['Estado'], filter: true, freeze: true, height: 60 });
+
+  rcVerColores_(S.FLX, bF, D.flx.length);
 
   /* 5 MENCIÓN Y FUERA PE */
   sh = S.MEN;
   rcTitleBlock_(sh, 'Cursos de otra mención o fuera del plan de estudios',
     'Casos que necesitan una decisión de la jefatura de carrera: aceptar el curso (como electivo u optativo) o desinscribirlo. Registrar la decisión antes de actuar.', 11);
-  const menCols = ['N°', 'Tipo', 'RUT', 'Nombre', 'Carrera', 'Plan', 'Mención', 'NRC', 'Código', 'Asignatura', 'Problema', 'Decisión', 'Responsable', 'Estado', 'Observaciones', RC_ACT_];
+  const menCols = ['N°', 'Tipo', 'RUT', 'Nombre', 'Carrera', 'Plan', 'Mención', 'NRC', 'Código', 'Asignatura', 'Problema', 'Decisión', 'Responsable', 'Estado', 'Observaciones', RC_ACT_, RC_VER_];
   D.men = fus(RC_.MEN, menCols, D.men, { key: ['Tipo', 'RUT', 'NRC'], num: 'N°', inputs: ['Decisión', 'Responsable', 'Estado', 'Observaciones'],
     estado: 'Estado', cerrados: ['Hecho', 'No aplica'], obs: 'Observaciones', reabrir: { Estado: 'Pendiente' } });
-  const bN = rcBlock_(sh, HR, menCols, D.men, { widths: [5, 26, 11, 26, 8, 12, 9, 8, 10, 32, 60, 16, 14, 12, 28, 30],
-    inputs: ['Decisión', 'Responsable', 'Estado', 'Observaciones'], wrap: ['Problema', 'Asignatura', 'Tipo', 'Nombre', RC_ACT_],
+  D.men = verif('MEN', menCols, D.men);
+  const bN = rcBlock_(sh, HR, menCols, D.men, { widths: [5, 26, 11, 26, 8, 12, 9, 8, 10, 32, 60, 16, 14, 12, 28, 30, 40],
+    inputs: ['Decisión', 'Responsable', 'Estado', 'Observaciones'], wrap: ['Problema', 'Asignatura', 'Tipo', 'Nombre', RC_ACT_, RC_VER_],
     valid: { 'Decisión': ['Aceptar', 'Desinscribir', 'Consultar jefatura'], Estado: ESTS }, status: ['Estado'], filter: true, freeze: true, height: 45 });
+
+  rcVerColores_(S.MEN, bN, D.men.length);
 
   /* 6 CUPOS */
   sh = S.CUP;
@@ -7188,13 +7323,14 @@ function generarReporteCierre_(ss, general, opts) {
   const sCols = ['N°', 'Acción sugerida', 'RUT', 'Nombre', 'Carrera', 'Categoría', 'Asignatura', 'Código', 'NRC solicitado', 'NRC donde se autoriza',
     'Cupos tras correcciones', 'Resultado auditoría', 'Motivo de rechazo', 'Observaciones de la auditoría',
     'Créditos (inscritos → con la solicitud)', 'PGAG', 'Tipo de tope con su carga', 'Solicitudes del alumno', 'Detalle de sus solicitudes',
-    'Motivo del alumno', 'Responsable', 'Estado en Banner', 'Fecha', 'Comentario', RC_ACT_];
+    'Motivo del alumno', 'Responsable', 'Estado en Banner', 'Fecha', 'Comentario', RC_ACT_, RC_VER_];
   D.sol = fus(RC_.SOL, sCols, D.sol, { key: ['RUT', 'NRC solicitado', 'Categoría'], num: 'N°',
     inputs: ['Responsable', 'Estado en Banner', 'Fecha', 'Comentario'], estado: 'Estado en Banner', cerrados: ['Aprobada', 'Rechazada'] });
-  const bS = rcBlock_(sh, HR, sCols, D.sol, { widths: [5, 30, 11, 26, 8, 15, 28, 10, 10, 11, 22, 14, 40, 40, 13, 7, 14, 22, 40, 45, 14, 14, 11, 28, 30],
+  D.sol = verif('SOL', sCols, D.sol);
+  const bS = rcBlock_(sh, HR, sCols, D.sol, { widths: [5, 30, 11, 26, 8, 15, 28, 10, 10, 11, 22, 14, 40, 40, 13, 7, 14, 22, 40, 45, 14, 14, 11, 28, 30, 40],
     inputs: ['Responsable', 'Estado en Banner', 'Fecha', 'Comentario'],
     wrap: ['Acción sugerida', 'Asignatura', 'Motivo de rechazo', 'Observaciones de la auditoría', 'Motivo del alumno', 'Nombre', 'Cupos tras correcciones',
-      'Solicitudes del alumno', 'Detalle de sus solicitudes', RC_ACT_],
+      'Solicitudes del alumno', 'Detalle de sus solicitudes', RC_ACT_, RC_VER_],
     valid: { 'Estado en Banner': ['Pendiente', 'Aprobada', 'Rechazada', 'En espera'] }, status: ['Estado en Banner'], filter: true, freeze: true, height: 60 });
   if (D.sol.length) {
     const rg = sh.getRange(bS.r0, bS.col('Acción sugerida'), D.sol.length, 1);
@@ -7204,6 +7340,8 @@ function generarReporteCierre_(ss, general, opts) {
     rules.push(f('Aprobar', RC_COLOR_.green), f('Rechazar', RC_COLOR_.red), f('Sin cupo', RC_COLOR_.inputCell), f('Priorizar', RC_COLOR_.inputCell));
     sh.setConditionalFormatRules(rules);
   }
+
+  rcVerColores_(S.SOL, bS, D.sol.length);
 
   /* 8 BAJA INSCRIPCIÓN */
   sh = S.BAJ;
@@ -7234,7 +7372,8 @@ function generarReporteCierre_(ss, general, opts) {
   /* 1 PLAN DE ACCIÓN */
   sh = S.PLAN;
   rcTitleBlock_(sh, `Plan de acción · Toma de ramos ${per}`, null, 9);
-  const resumenAct = `${tot.nuevos} nuevo(s), ${tot.reabiertos} reabierto(s) o que siguen apareciendo, ${tot.yaNo} que ya no aparecen`;
+  const resumenAct = `${tot.nuevos} nuevo(s), ${tot.reabiertos} reabierto(s) o que siguen apareciendo, ${tot.yaNo} que ya no aparecen` +
+    (insAct ? `; ${tot.errores} error(es) de ejecución al verificar los casos hechos contra el UG307${insAct.ts ? ` (${insAct.ts})` : ''}` : '');
   const corteTxt = actualizar
     ? `Actualizado el ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')} con la última ejecución de la auditoría: ${resumenAct} (columna "${RC_ACT_}" de cada hoja). Se conserva lo completado por el equipo.`
     : `Corte: auditoría ejecutada el ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')}.`;
@@ -7320,6 +7459,8 @@ function generarReporteCierre_(ss, general, opts) {
     ['NRC críticos hoy (≥ umbral de ocupación)', K.criticos, `${K.criticosResueltos} se resuelven solos con las correcciones`],
     [`Cursos con menos de ${general.umbralBajas} inscritos`, D.baj.length, `${K.bajDec} requieren decisión; ${K.bajNA} son de primer año o sin cupos asignados`]
   ];
+  if (insAct) kpi.push(['Errores de ejecución (verificación en UG307)', tot.errores,
+    `Casos marcados como hechos que no calzan con el UG307 actual: ver la columna "${RC_VER_}" en las hojas 2 a 5 y 7`]);
   rcBlock_(sh, kr + 1, ['Indicador', 'Valor', 'Comentario'].concat(['', '', '', '', '', '']).slice(0, 3), [], {});
   const kRange = sh.getRange(kr + 2, 1, kpi.length, 3);
   kRange.setValues(kpi.map(k => [k[0], typeof k[1] === 'string' && k[1].charAt(0) === '=' ? '' : k[1], k[2]]))
@@ -7390,7 +7531,8 @@ function generarReporteCierre_(ss, general, opts) {
   }
   row++;
   P(`Fuente: ${ss.getName()} (auditoría de toma de ramos, Apps Script, repositorio AUDITORIA-TOMA-DE-RAMOS), ejecución del ${Utilities.formatDate(ahora, tz, 'dd-MM-yyyy HH:mm')}. ` +
-    `Para incorporar casos nuevos o reabiertos: ejecutar la auditoría y luego el menú Auditoría > 4. Actualizar reporte de cierre. Se conserva lo completado y la columna "${RC_ACT_}" indica NUEVO, REABIERTO (vuelve a Pendiente) o Ya no aparece / Resuelto (la fila se mantiene).`, { color: '#595959' });
+    `Para incorporar casos nuevos o reabiertos: ejecutar la auditoría y luego el menú Auditoría > 4. Actualizar reporte de cierre. Se conserva lo completado y la columna "${RC_ACT_}" indica NUEVO, REABIERTO (vuelve a Pendiente) o Ya no aparece / Resuelto (la fila se mantiene). ` +
+    `La columna "${RC_VER_}" revisa los casos marcados como hechos contra el UG307 cargado: si el alumno quedó sin el curso, en ambos NRC, sigue inscrito o no fue inscrito, el Estado vuelve a Pendiente. Cargar un UG307 posterior a los cambios en Banner antes de actualizar.`, { color: '#595959' });
 
   // Pestañas y orden
   S.LEE.setTabColor(RC_COLOR_.navy); S.PLAN.setTabColor('#c00000');

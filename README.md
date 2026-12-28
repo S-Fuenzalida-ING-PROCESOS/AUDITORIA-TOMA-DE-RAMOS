@@ -146,6 +146,15 @@ PE, CUPOS, SOLICITUDES, BAJA INSCRIPCIÓN y OTROS.
     a Pendiente y se anota en Observaciones (hojas 2 a 5).
   - `REVISAR`: lo mismo en cupos, solicitudes y baja inscripción (no se cambia el Estado).
   - `Resuelto` / `Ya no aparece en la auditoría: verificar y cerrar`: la fila se conserva.
+- **Verificación en UG307** (al actualizar): las filas marcadas como hechas se contrastan con el
+  UG307 cargado (debe ser posterior a los cambios en Banner):
+  - Desinscribir: `OK` o `SIGUE INSCRITO`.
+  - Cambiar NRC: `OK`, `SIN EL CURSO`, `EN AMBOS NRC`, `SIGUE EN EL NRC ANTIGUO`,
+    `EN OTRA SECCIÓN DEL CÓDIGO DE OTRO PLAN` o `EN OTRA SECCIÓN del código de su plan` (aviso).
+  - Flexibilidad / mención (según la decisión) y solicitudes aprobadas: `OK`, `SIGUE INSCRITO`,
+    `NO ESTÁ INSCRITO` / `NO INSCRITO` o `EN OTRA SECCIÓN` (aviso).
+  - Un error devuelve el Estado a Pendiente (salvo en solicitudes), se anota en Observaciones y el
+    mensaje se mantiene hasta que se vuelva a marcar como hecho. El total aparece en la hoja 1.
 - Se arma con configuración regional en_US (fórmulas en inglés) y luego vuelve a la
   configuración de la cuenta.
 - Requiere autorizar permisos de Drive y UrlFetch la primera vez.
@@ -157,7 +166,7 @@ El detalle de cada versión está en el encabezado de `CODE.gs`.
 - **v21.4**: reporte de cierre actualizable (menú 4 o `REPORTE_CIERRE_ACTUALIZAR = SI`): reescribe
   el mismo archivo con la última ejecución, conserva lo completado por el equipo y marca en
   "Cambios desde el corte" los casos NUEVO, REABIERTO (vuelve a Pendiente) y Ya no aparece /
-  Resuelto (la fila se conserva). Mensaje al estudiante para requisitos en curso en verano.
+  Resuelto (la fila se conserva); verificación de la ejecución contra el UG307. Mensaje al estudiante para requisitos en curso en verano.
 - **v21.4**: NRC de referencia para CAF sin NRC utilizable (según PE y horario); hoja CAF (Comunicación Alumno Facultad) validada junto con SOLICITUDES
   ESPECIALES, con depuración del NRC contra el UG201; sección CAF en RESUMEN.
 - **v21.3**: REGLA del RA311 con número de orden delante del código ("2 ICA3240") se lee
